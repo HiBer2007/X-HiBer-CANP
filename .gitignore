@@ -1,0 +1,19 @@
+# 构建产物
+build/
+*.o
+*.d
+*.elf
+*.map
+*.bin
+*.hex
+*.su
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*~
+
+# 系统
+.DS_Store
+Thumbs.db
