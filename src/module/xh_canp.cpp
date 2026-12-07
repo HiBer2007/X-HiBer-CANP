@@ -62,6 +62,10 @@ uint32_t s_now_ms;
 /* 中断里不直接发帧：只暂存，Poll 里再发 */
 uint8_t s_pending_frame[XH_CANP_FRAME_BYTES];
 volatile bool s_pending_frame_valid;
+
+/* 调试：抓取最近若干帧原始载荷，便于在硬件上核对线上字节 */
+uint8_t s_dbg_frames[8][XH_CANP_FRAME_BYTES];
+volatile uint32_t s_dbg_count;
 volatile bool s_in_isr;
 
 /* 能力协商状态 */
@@ -163,6 +167,12 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
   (void)ctx;
   if (len < XH_CANP_FRAME_BYTES) {
     return;
+  }
+  if (s_dbg_count < 8u) {
+    for (uint32_t i = 0u; i < XH_CANP_FRAME_BYTES; ++i) {
+      s_dbg_frames[s_dbg_count][i] = data[i];
+    }
+    ++s_dbg_count;
   }
   ++s_rx_frames;
   if ((data[0] & 0x3Fu) == XH_CANP_CONTROL_TYPE) {
