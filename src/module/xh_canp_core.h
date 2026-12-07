@@ -22,7 +22,7 @@ typedef enum XH_CANP_CoreConst : uint32_t {
   XH_CANP_CORE_MAX_TYPES = 4,     /**< 类型数上限 */
   XH_CANP_CORE_MAX_SLOTS = 4,     /**< 每类型并发重组槽 */
   XH_CANP_CORE_QUEUE_LEN = 4,     /**< 每类型完成队列深度 */
-  XH_CANP_CORE_REQ_TIMEOUT_MS = 20, /**< 缺片多久后请求补发 */
+  XH_CANP_CORE_REQ_TIMEOUT_MS = 100, /**< 缺片多久后请求补发 */
   XH_CANP_CORE_MAX_REQ_PER_SLOT = 6 /**< 同一槽最多请求补发几次，之后放弃 */
 } XH_CANP_CoreConst;
 

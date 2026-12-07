@@ -196,8 +196,7 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
          因此再加一条硬约束：同一槽最多请求补发 XH_CANP_CORE_MAX_REQ_PER_SLOT 次，
          之后直接放弃。既保证正常重组有时间完成，又避免陈旧槽长期占位并持续制造
          REQ 流量（那会把发送队列灌满，表现为长跑后投递率崩塌）。 */
-      if ((idle >= give_up_ms) || (slot->bitmap == 0u) ||
-          (slot->req_count >= XH_CANP_CORE_MAX_REQ_PER_SLOT)) {
+      if ((idle >= give_up_ms) || (slot->bitmap == 0u)) {
         slot->used = false;
         ++type->dropped;
         continue;
