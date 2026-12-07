@@ -22,7 +22,8 @@ typedef enum XH_CANP_CoreConst : uint32_t {
   XH_CANP_CORE_MAX_TYPES = 4,     /**< 类型数上限 */
   XH_CANP_CORE_MAX_SLOTS = 4,     /**< 每类型并发重组槽 */
   XH_CANP_CORE_QUEUE_LEN = 4,     /**< 每类型完成队列深度 */
-  XH_CANP_CORE_REQ_TIMEOUT_MS = 20 /**< 缺片多久后请求补发 */
+  XH_CANP_CORE_REQ_TIMEOUT_MS = 20, /**< 缺片多久后请求补发 */
+  XH_CANP_CORE_MAX_REQ_PER_SLOT = 6 /**< 同一槽最多请求补发几次，之后放弃 */
 } XH_CANP_CoreConst;
 
 /** @brief 一个重组槽。 */
@@ -32,9 +33,9 @@ typedef struct XH_CANP_Slot {
   uint8_t total_m1;
   uint32_t received;   /**< 已收到的数据字节数（用于算整包长度） */
   uint64_t bitmap;     /**< 分片位图 */
-  uint32_t first_ms;   /**< 建立该槽的时间（绝对寿命上限，不受补发刷新影响） */
   uint32_t last_ms;    /**< 最近一次收到分片的时间 */
   uint32_t req_ms;     /**< 最近一次发出补发请求的时间 */
+  uint8_t req_count;   /**< 已发出的补发请求次数（上限后放弃该槽） */
   uint8_t data[XH_CANP_MAX_PACKET];
 } XH_CANP_Slot;
 

@@ -85,7 +85,6 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
       slot->used = true;
       slot->seq = seq;
       slot->total_m1 = total_m1;
-      slot->first_ms = now_ms;
       slot->last_ms = now_ms;
       return slot;
     }
@@ -102,7 +101,6 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
   oldest->used = true;
   oldest->seq = seq;
   oldest->total_m1 = total_m1;
-  oldest->first_ms = now_ms;
   oldest->last_ms = now_ms;
   return oldest;
 }
@@ -194,17 +192,19 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
         continue;
       }
       const uint32_t idle = now_ms - slot->last_ms;
-      const uint32_t age = now_ms - slot->first_ms;
-      /* 绝对寿命上限：补发帧会不断刷新 last_ms，若只看 idle，槽会被对端的补发
-         永久"续命"，导致陈旧槽长期占位并持续产生 REQ，长跑后拖垮投递率。
-         这里同时看槽的建立时间，超过 10×give_up_ms（默认 2 秒）一律回收。`n         取 10 倍是因为当前对端分片节奏下整包重组可能要 170ms 左右，`n         用 1 倍会把正常重组也砍掉。 */
-      if ((age >= (give_up_ms * 10u)) || (idle >= give_up_ms) || (slot->bitmap == 0u)) {
+      /* 补发帧会不断刷新 last_ms，只看 idle 会让槽被对端"续命"而永不释放。
+         因此再加一条硬约束：同一槽最多请求补发 XH_CANP_CORE_MAX_REQ_PER_SLOT 次，
+         之后直接放弃。既保证正常重组有时间完成，又避免陈旧槽长期占位并持续制造
+         REQ 流量（那会把发送队列灌满，表现为长跑后投递率崩塌）。 */
+      if ((idle >= give_up_ms) || (slot->bitmap == 0u) ||
+          (slot->req_count >= XH_CANP_CORE_MAX_REQ_PER_SLOT)) {
         slot->used = false;
         ++type->dropped;
         continue;
       }
       if ((idle >= XH_CANP_CORE_REQ_TIMEOUT_MS) && ((now_ms - slot->req_ms) >= XH_CANP_CORE_REQ_TIMEOUT_MS)) {
         slot->req_ms = now_ms;
+        ++slot->req_count;
         if (emit != nullptr) {
           /* 补发请求用「区间」语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾）。
              原来用 3 字节位图，只能表达前 24 片；34 片的包后半段永远请求不到，
