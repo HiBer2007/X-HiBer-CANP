@@ -71,6 +71,9 @@ uint8_t s_peer_burst = kDefaultPeerBurst;
 uint8_t s_peer_version;
 bool s_peer_incompatible;
 uint32_t s_proto_mismatch;
+uint32_t s_cfg_sent;
+uint32_t s_cfg_ok;
+uint32_t s_cfg_recv;
 bool s_peer_cfg_known;
 uint32_t s_cfg_next_ms;
 PendingTx s_pending[kPendingSlots];
@@ -225,6 +228,9 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   s_replayed = 0u;
   s_peer_cfg_known = false;
   s_peer_version = 0u;
+  s_cfg_sent = 0u;
+  s_cfg_ok = 0u;
+  s_cfg_recv = 0u;
   s_peer_incompatible = false;
   s_proto_mismatch = 0u;
   s_peer_burst = kDefaultPeerBurst;
@@ -391,7 +397,10 @@ void CanpPoll(void)
       cfg[4] = s_local_burst;
       cfg[5] = static_cast<uint8_t>(XH_CANP_MAX_PACKET);
       cfg[6] = kProtoVersion;
-      (void)EmitNow(cfg);
+      ++s_cfg_sent;
+      if (EmitNow(cfg)) {
+        ++s_cfg_ok;
+      }
       s_cfg_next_ms = s_now_ms;
     }
   }
@@ -443,6 +452,9 @@ XH_Status CanpGetStats(XH_CANP_Stats *out)
   out->dropped = 0u;
   out->peer_version = s_peer_version;
   out->proto_mismatch = s_proto_mismatch;
+  out->cfg_sent = s_cfg_sent;
+  out->cfg_ok = s_cfg_ok;
+  out->cfg_recv = s_cfg_recv;
   return XH_STATUS_OK;
 }
 

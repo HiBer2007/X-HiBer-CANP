@@ -87,6 +87,9 @@ typedef struct XH_CANP_Stats {
    *        本库已**拒绝发送数据包**（Send 返回 XH_STATUS_NOT_SUPPORT）。
    */
   uint32_t proto_mismatch;
+  uint32_t cfg_sent;   /* 本端尝试发送 CFG 次数 */
+  uint32_t cfg_ok;     /* 其中成功交给 CAN 的次数 */
+  uint32_t cfg_recv;   /* 收到的对端 CFG 次数 */
 } XH_CANP_Stats;
 
 XH_Status XH_CANP_v1_Init(const XH_CANP_Config *cfg);
