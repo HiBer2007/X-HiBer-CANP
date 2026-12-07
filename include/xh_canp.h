@@ -53,34 +53,34 @@ typedef struct XH_CANP_Stats {
   uint32_t dropped;
 } XH_CANP_Stats;
 
-XH_Status XH_CANP_Init(const XH_CANP_Config *cfg);
-XH_Status XH_CANP_Start(void);
+XH_Status XH_CANP_v1_Init(const XH_CANP_Config *cfg);
+XH_Status XH_CANP_v1_Start(void);
 
 /**
  * @brief 注册一种包类型。
  * @param ns      命名（如 "imu"），仅初始化期使用
  * @param type_id 线上类型号（0..63，其中 63 保留给控制帧）
  */
-XH_Status XH_CANP_RegisterType(const char *ns,
+XH_Status XH_CANP_v1_RegisterType(const char *ns,
                                uint8_t type_id,
                                const XH_CANP_TypeCfg *cfg,
                                void **out);
 
 /** @brief 按类型号取句柄。 */
-void *XH_CANP_TypeFind(uint8_t type_id);
+void *XH_CANP_v1_TypeFind(uint8_t type_id);
 
 /** @brief 发送一个包（自动分片）。 */
-XH_Status XH_CANP_Send(void *type, const void *data, uint16_t len, uint32_t timeout_ms);
+XH_Status XH_CANP_v1_Send(void *type, const void *data, uint16_t len, uint32_t timeout_ms);
 
 /** @brief 取出一个已完整重组的包；返回实际长度，无包返回 0。 */
-uint16_t XH_CANP_Receive(void *type, void *buf, uint16_t cap);
+uint16_t XH_CANP_v1_Receive(void *type, void *buf, uint16_t cap);
 
 /** @brief 无 RTOS 时的泵。 */
-void XH_CANP_Poll(void);
+void XH_CANP_v1_Poll(void);
 
-XH_Status XH_CANP_GetStats(XH_CANP_Stats *out);
+XH_Status XH_CANP_v1_GetStats(XH_CANP_Stats *out);
 
-const char *XH_CANP_Version(void);
+const char *XH_CANP_v1_Version(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -83,7 +83,7 @@ bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
   if (s_tx_channel == nullptr) {
     return false;
   }
-  if (XH_CAN_Write(s_tx_channel, frame, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
+  if (XH_CAN_v1_Write(s_tx_channel, frame, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
     return false;
   }
   ++s_tx_frames;
@@ -179,7 +179,7 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
 
 }  // namespace
 
-const char *XH_CANP_Version(void)
+const char *XH_CANP_v1_Version(void)
 {
   return "0.1.0";
 }
@@ -217,7 +217,7 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
       .on_rx_ctx = nullptr,
   };
   void *channel = nullptr;
-  if (XH_CAN_ChannelRegister(cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main",
+  if (XH_CAN_v1_ChannelRegister(cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main",
                              cfg->device_id, cfg->channel_id, &ch_cfg, &channel) !=
       XH_STATUS_OK) {
     return XH_STATUS_INIT_ERR;
@@ -228,7 +228,7 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   void *tx_channel = nullptr;
   XH_CAN_ChannelCfg tx_cfg = ch_cfg;
   tx_cfg.rx_ring_size = 256u; /* 只用于发送，接收环给最小值即可 */
-  if (XH_CAN_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
+  if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
       XH_STATUS_OK) {
     return XH_STATUS_INIT_ERR;
   }
@@ -265,7 +265,7 @@ XH_Status CanpRegisterType(const char *ns,
   return XH_STATUS_OK;
 }
 
-void *XH_CANP_TypeFind(uint8_t type_id)
+void *XH_CANP_v1_TypeFind(uint8_t type_id)
 {
   return FindRuntime(type_id);
 }
@@ -332,7 +332,7 @@ void CanpPoll(void)
     uint8_t frame[XH_CANP_FRAME_BYTES];
     uint8_t len = 0u;
     uint32_t budget = 256u; /* 单次 Poll 最多处理 256 帧，避免长时间占用线程 */
-    while ((budget > 0u) && (XH_CAN_Read(s_channel, frame, &len) > 0u)) {
+    while ((budget > 0u) && (XH_CAN_v1_Read(s_channel, frame, &len) > 0u)) {
       --budget;
       OnCanRx(nullptr, frame, len);
     }
@@ -439,12 +439,12 @@ uint16_t Type::Receive(void *buf, uint16_t cap)
 // ===========================================================================
 extern "C" {
 
-XH_Status XH_CANP_Init(const XH_CANP_Config *cfg) { return XH::CANP::Core::Init(cfg); }
-XH_Status XH_CANP_Start(void) { return XH::CANP::Core::Start(); }
-void XH_CANP_Poll(void) { XH::CANP::Core::Poll(); }
-XH_Status XH_CANP_GetStats(XH_CANP_Stats *out) { return XH::CANP::Core::Stats(out); }
+XH_Status XH_CANP_v1_Init(const XH_CANP_Config *cfg) { return XH::CANP::Core::Init(cfg); }
+XH_Status XH_CANP_v1_Start(void) { return XH::CANP::Core::Start(); }
+void XH_CANP_v1_Poll(void) { XH::CANP::Core::Poll(); }
+XH_Status XH_CANP_v1_GetStats(XH_CANP_Stats *out) { return XH::CANP::Core::Stats(out); }
 
-XH_Status XH_CANP_RegisterType(const char *ns, uint8_t type_id, const XH_CANP_TypeCfg *cfg, void **out)
+XH_Status XH_CANP_v1_RegisterType(const char *ns, uint8_t type_id, const XH_CANP_TypeCfg *cfg, void **out)
 {
   XH::CANP::Type type;
   const XH_Status st = XH::CANP::Type::Register(ns, type_id, cfg, &type);
@@ -454,11 +454,11 @@ XH_Status XH_CANP_RegisterType(const char *ns, uint8_t type_id, const XH_CANP_Ty
   return st;
 }
 
-XH_Status XH_CANP_Send(void *type_handle, const void *data, uint16_t len, uint32_t timeout_ms) {
+XH_Status XH_CANP_v1_Send(void *type_handle, const void *data, uint16_t len, uint32_t timeout_ms) {
   return XH::CANP::Type(type_handle).Send(data, len, timeout_ms);
 }
 
-uint16_t XH_CANP_Receive(void *type_handle, void *buf, uint16_t cap) {
+uint16_t XH_CANP_v1_Receive(void *type_handle, void *buf, uint16_t cap) {
   return XH::CANP::Type(type_handle).Receive(buf, cap);
 }
 
