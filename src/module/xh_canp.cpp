@@ -38,6 +38,7 @@ XH_CANP_Core s_core;
 TypeRuntime s_types[kMaxTypes];
 uint32_t s_type_count;
 void *s_channel;
+void *s_tx_channel;
 bool s_initialized;
 uint32_t s_tx_packets;
 uint32_t s_tx_frames;
@@ -170,6 +171,16 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
     return status;
   }
   s_channel = channel;
+
+  /* 发送用对端设备 ID 的第二条信道（对端才能收到） */
+  const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
+  void *tx_channel = nullptr;
+  XH_CAN_ChannelCfg tx_cfg = ch_cfg;
+  if (XH_CAN_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
+      XH_STATUS_OK) {
+    return XH_STATUS_INIT_ERR;
+  }
+  s_tx_channel = tx_channel;
   s_initialized = true;
   return XH_STATUS_OK;
 }
