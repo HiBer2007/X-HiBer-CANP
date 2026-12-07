@@ -101,13 +101,13 @@ int main(void)
     }
     /* 超时后应当请求补片，且请求里的 total_m1 必须是真实的 33，不能是 0 */
     s_req_count = 0u;
-    XH_CANP_CoreTick(&s_core, 40u, 200u, OnEmit, nullptr);
+    XH_CANP_CoreTick(&s_core, 130u, 400u, OnEmit, nullptr);
     if ((s_req_count == 0u) || (s_req_total_m1 != 33u)) {
       printf("FAIL: REQ total_m1=%u (expect 33)\n", s_req_total_m1);
       return 1;
     }
     /* 该槽不能污染后续正常包：把它耗到超时释放 */
-    XH_CANP_CoreTick(&s_core, 400u, 200u, OnEmit, nullptr);
+    XH_CANP_CoreTick(&s_core, 800u, 400u, OnEmit, nullptr);
   }
 
   /* 首轮：丢 3 片 */
@@ -138,7 +138,7 @@ int main(void)
      因此要多轮「请求 + 补发」才能收敛（这正是硬件上的真实节奏）。 */
   bool any_req = false;
   for (uint32_t round = 0u; round < 8u; ++round) {
-    now += 30u;
+    now += 150u;
     const uint32_t before = s_req_count;
     XH_CANP_CoreTick(&s_core, now, 200u, OnEmit, nullptr);
     if (s_req_count == before) {

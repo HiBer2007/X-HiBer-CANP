@@ -83,8 +83,8 @@ int main(void)
       return 1;
     }
 
-    now += 30u;
-    XH_CANP_CoreTick(&s_core, now, 200u, OnEmit, nullptr);
+    now += 150u;
+    XH_CANP_CoreTick(&s_core, now, 400u, OnEmit, nullptr);
     if (s_req_count == 0u) {
       printf("FAIL: drop=%u 没有发出补发请求\n", drop);
       return 1;
