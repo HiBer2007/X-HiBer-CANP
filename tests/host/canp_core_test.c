@@ -23,6 +23,7 @@ static bool s_frag_sent[64];
 static uint8_t s_frag_count;
 static uint32_t s_req_count;
 static uint8_t s_req_bitmap[4];
+static uint8_t s_req_total_m1;
 static bool s_drop_enabled = true;
 static const uint32_t s_drop_list[3] = {2u, 7u, 20u};
 
@@ -53,6 +54,7 @@ static void OnEmit(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
     return;
   }
   ++s_req_count;
+  s_req_total_m1 = frame[3];
   memcpy(s_req_bitmap, &frame[4], 3u);
 }
 
@@ -80,26 +82,27 @@ int main(void)
   }
   BuildFrames();
 
-  /* 回归：非首片在没有对应重组槽时必须丢弃，不得新建 total_m1=0 的僵尸槽。
-     历史上这里会留下僵尸槽 → CoreTick 发出 REQ(total_m1=0) → 对端补发一片
-     → 接收端凑出 3 字节的假整包（硬件上表现为 pbad 持续增长）。 */
+  /* 回归 1：任意分片都能建立重组槽（首片丢失也要能收齐），且不会因为
+     total_m1 未知而产出 3 字节假整包。 */
   {
     uint8_t stray[XH_CANP_FRAME_BYTES] = {0};
     uint8_t tmp[XH_CANP_MAX_PACKET];
+    /* 只给一片中间片：能接受，但不能立刻交付整包 */
     XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, 33u, false, false);
-    if (XH_CANP_CoreRx(&s_core, stray, 10u, OnEmit, nullptr)) {
-      printf("FAIL: stray non-start fragment accepted\n");
-      return 1;
-    }
-    XH_CANP_CoreTick(&s_core, 100u, 200u, OnEmit, nullptr);
-    if (s_req_count != 0u) {
-      printf("FAIL: REQ emitted for stray fragment\n");
-      return 1;
-    }
+    (void)XH_CANP_CoreRx(&s_core, stray, 10u, OnEmit, nullptr);
     if (XH_CANP_CoreRead(&s_core, TYPE_ID, tmp, sizeof(tmp)) != 0u) {
-      printf("FAIL: packet produced from stray fragment\n");
+      printf("FAIL: single middle fragment produced a packet\n");
       return 1;
     }
+    /* 超时后应当请求补片，且请求里的 total_m1 必须是真实的 33，不能是 0 */
+    s_req_count = 0u;
+    XH_CANP_CoreTick(&s_core, 40u, 200u, OnEmit, nullptr);
+    if ((s_req_count == 0u) || (s_req_total_m1 != 33u)) {
+      printf("FAIL: REQ total_m1=%u (expect 33)\n", s_req_total_m1);
+      return 1;
+    }
+    /* 该槽不能污染后续正常包：把它耗到超时释放 */
+    XH_CANP_CoreTick(&s_core, 400u, 200u, OnEmit, nullptr);
   }
 
   /* 首轮：丢 3 片 */

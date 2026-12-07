@@ -63,22 +63,19 @@ int32_t XH_CANP_CoreAddType(XH_CANP_Core *core, uint8_t type_id, uint16_t max_si
 
 /** @brief 找到或创建可用的重组槽。
  *
- * allow_create 为 false 时只允许复用同序号的已有槽：非首片在没有对应槽时
- * 直接丢弃，绝不能新建槽——否则会留下 total_m1 仍为 0 的「僵尸槽」，
- * 进而触发 REQ(total_m1=0)，对端据此补发出 3 字节的假整包。
+ * 每一帧都携带 total_m1，所以任意分片（不只是首片）都能建立重组槽：
+ * 首片丢失时其余分片照样能收齐并向上层交付，乱序到达同理。
+ * 同序号但 total_m1 不一致视为序号冲突，直接拒绝该帧。
  */
-static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t now_ms,
-                                 bool allow_create)
+static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t total_m1,
+                                 uint32_t now_ms)
 {
   /* 同序号槽直接复用 */
   for (uint32_t i = 0u; i < type->slot_count; ++i) {
     XH_CANP_Slot *slot = &type->slots[i];
     if (slot->used && (slot->seq == seq)) {
-      return slot;
+      return (slot->total_m1 == total_m1) ? slot : nullptr;
     }
-  }
-  if (!allow_create) {
-    return nullptr;
   }
   /* 找空闲槽 */
   for (uint32_t i = 0u; i < type->slot_count; ++i) {
@@ -87,6 +84,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t 
       memset(slot, 0, sizeof(*slot));
       slot->used = true;
       slot->seq = seq;
+      slot->total_m1 = total_m1;
       slot->last_ms = now_ms;
       return slot;
     }
@@ -102,6 +100,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t 
   memset(oldest, 0, sizeof(*oldest));
   oldest->used = true;
   oldest->seq = seq;
+  oldest->total_m1 = total_m1;
   oldest->last_ms = now_ms;
   return oldest;
 }
@@ -130,15 +129,12 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
     return false;
   }
 
-  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, now_ms, hdr.start);
+  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, hdr.total_m1, now_ms);
   if (slot == nullptr) {
     return false;
   }
   if (hdr.start) {
     slot->total_m1 = hdr.total_m1;
-  } else if (slot->total_m1 != hdr.total_m1) {
-    /* 与首片不一致：丢弃该片 */
-    return false;
   }
 
   const uint32_t frags = (uint32_t)(slot->total_m1) + 1u;
