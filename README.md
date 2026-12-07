@@ -27,7 +27,7 @@ CAN **数据包层**：把超过 8 字节的数据切成 CAN 帧发送，在对�
 
 ## 设计要点
 
-- **接收走环形缓冲，重组在线程里做**：CAN 中断只把帧写进无锁环，`XH_CANP_Poll()` 在线程里做重组/补发。中断里做重组会导致 bxCAN FIFO 溢出丢帧（实测丢 60%）。
+- **接收走环形缓冲，重组在线程里做**：CAN 中断只把帧写进无锁环，`XH_CANP_v1_Poll()` 在线程里做重组/补发。中断里做重组会导致 bxCAN FIFO 溢出丢帧（实测丢 60%）。
 - **任意分片都能建立重组槽**：每帧都带 `total_m1`，首片丢失时其余分片照样能收齐，缺片再靠 REQ 补齐。
 - **分批补发**：一次 REQ 最多补 8 片，整槽一次性灌 34 帧会撑爆对端、引发丢帧风暴。
 - **能力协商**：建链时用 CFG 帧声明本端突发窗口，发送侧按对端声明的窗口推进分片。窗口在 `XH_CANP_Config.rx_burst` 初始化时指定（0 = 默认 32）。
@@ -56,22 +56,22 @@ XH_CANP_Config cfg = {
     .use_ccm = true,
     .ns = "canp",
 };
-(void)XH_CANP_Init(&cfg);
+(void)XH_CANP_v1_Init(&cfg);
 
 XH_CANP_TypeCfg tcfg = {.max_size = 100u, .rx_slots = 4u, .with_crc = false, .use_ccm = true};
 void *type = nullptr;
-(void)XH_CANP_RegisterType("pkt", 1u, &tcfg, &type);
+(void)XH_CANP_v1_RegisterType("pkt", 1u, &tcfg, &type);
 ```
 
 ```c
 /* 线程里：发送与接收 */
-(void)XH_CANP_Send(type, pkt, sizeof(pkt), 0u);
+(void)XH_CANP_v1_Send(type, pkt, sizeof(pkt), 0u);
 
 uint8_t out[100];
-const uint16_t n = XH_CANP_Receive(type, out, sizeof(out));
+const uint16_t n = XH_CANP_v1_Receive(type, out, sizeof(out));
 if (n != 0u) { /* 整包到手，n 为长度 */ }
 
-XH_CANP_Poll();   /* 必须周期调用：推进分片、重组、补发 */
+XH_CANP_v1_Poll();   /* 必须周期调用：推进分片、重组、补发 */
 ```
 
 ## 前提
