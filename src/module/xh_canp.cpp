@@ -184,7 +184,7 @@ const char *XH_CANP_Version(void)
   return "0.1.0";
 }
 
-XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
+XH_Status CanpInit(const XH_CANP_Config *cfg)
 {
   if (cfg == nullptr) {
     return XH_STATUS_ARG_ERR;
@@ -237,12 +237,12 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
   return XH_STATUS_OK;
 }
 
-XH_Status XH_CANP_Start(void)
+XH_Status CanpStart(void)
 {
   return s_initialized ? XH_STATUS_OK : XH_STATUS_STATE_ERR;
 }
 
-XH_Status XH_CANP_RegisterType(const char *ns,
+XH_Status CanpRegisterType(const char *ns,
                                uint8_t type_id,
                                const XH_CANP_TypeCfg *cfg,
                                void **out)
@@ -270,7 +270,7 @@ void *XH_CANP_TypeFind(uint8_t type_id)
   return FindRuntime(type_id);
 }
 
-XH_Status XH_CANP_Send(void *type_handle, const void *data, uint16_t len, uint32_t timeout_ms)
+XH_Status CanpSend(void *type_handle, const void *data, uint16_t len, uint32_t timeout_ms)
 {
   (void)timeout_ms;
   auto *type = static_cast<TypeRuntime *>(type_handle);
@@ -311,7 +311,7 @@ XH_Status XH_CANP_Send(void *type_handle, const void *data, uint16_t len, uint32
   return XH_STATUS_OK;
 }
 
-uint16_t XH_CANP_Receive(void *type_handle, void *buf, uint16_t cap)
+uint16_t CanpReceive(void *type_handle, void *buf, uint16_t cap)
 {
   auto *type = static_cast<TypeRuntime *>(type_handle);
   if ((type == nullptr) || (buf == nullptr)) {
@@ -320,7 +320,7 @@ uint16_t XH_CANP_Receive(void *type_handle, void *buf, uint16_t cap)
   return XH_CANP_CoreRead(&s_core, type->type_id, static_cast<uint8_t *>(buf), cap);
 }
 
-void XH_CANP_Poll(void)
+void CanpPoll(void)
 {
   if (!s_initialized) {
     return;
@@ -384,7 +384,7 @@ void XH_CANP_Poll(void)
   XH_CANP_CoreTick(&s_core, s_now_ms, 200u, EmitFrame, nullptr);
 }
 
-XH_Status XH_CANP_GetStats(XH_CANP_Stats *out)
+XH_Status CanpGetStats(XH_CANP_Stats *out)
 {
   if (out == nullptr) {
     return XH_STATUS_PTR_NULL;
@@ -399,3 +399,67 @@ XH_Status XH_CANP_GetStats(XH_CANP_Stats *out)
   out->dropped = 0u;
   return XH_STATUS_OK;
 }
+
+// ===========================================================================
+// 权威接口（C++）：XH::CANP
+// ===========================================================================
+namespace XH {
+namespace CANP {
+
+XH_Status Core::Init(const XH_CANP_Config *cfg) { return CanpInit(cfg); }
+XH_Status Core::Start() { return CanpStart(); }
+void Core::Poll() { CanpPoll(); }
+XH_Status Core::Stats(XH_CANP_Stats *out) { return CanpGetStats(out); }
+
+XH_Status Type::Register(const char *ns, uint8_t type_id, Type *out)
+{
+  void *handle = nullptr;
+  const XH_Status st = CanpRegisterType(ns, type_id, &handle);
+  if (out != nullptr) {
+    out->handle_ = (st == XH_STATUS_OK) ? handle : nullptr;
+  }
+  return st;
+}
+
+XH_Status Type::Send(const void *data, uint16_t len, uint32_t timeout_ms)
+{
+  return CanpSend(handle_, data, len, timeout_ms);
+}
+
+uint16_t Type::Receive(void *buf, uint16_t cap)
+{
+  return CanpReceive(handle_, buf, cap);
+}
+
+}  // namespace CANP
+}  // namespace XH
+
+// ===========================================================================
+// C 兼容层：只做转调
+// ===========================================================================
+extern "C" {
+
+XH_Status XH_CANP_Init(const XH_CANP_Config *cfg) { return XH::CANP::Core::Init(cfg); }
+XH_Status XH_CANP_Start(void) { return XH::CANP::Core::Start(); }
+void XH_CANP_Poll(void) { XH::CANP::Core::Poll(); }
+XH_Status XH_CANP_GetStats(XH_CANP_Stats *out) { return XH::CANP::Core::Stats(out); }
+
+XH_Status XH_CANP_RegisterType(const char *ns, uint8_t type_id, void **out)
+{
+  XH::CANP::Type type;
+  const XH_Status st = XH::CANP::Type::Register(ns, type_id, &type);
+  if (out != nullptr) {
+    *out = type.Handle();
+  }
+  return st;
+}
+
+XH_Status XH_CANP_Send(void *type_handle, const void *data, uint16_t len, uint32_t timeout_ms) {
+  return XH::CANP::Type(type_handle).Send(data, len, timeout_ms);
+}
+
+uint16_t XH_CANP_Receive(void *type_handle, void *buf, uint16_t cap) {
+  return XH::CANP::Type(type_handle).Receive(buf, cap);
+}
+
+}  // extern "C"
