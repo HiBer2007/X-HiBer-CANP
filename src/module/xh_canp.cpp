@@ -105,8 +105,8 @@ void HandleRequest(const uint8_t *frame)
           out[XH_CANP_HEADER_BYTES + k] =
               (offset + k < entry.len) ? entry.data[offset + k] : 0u;
         }
-        EmitFrame(nullptr, out);
-        ++s_replayed;
+        /* 中断上下文不回发（避免深调用链打穿 MSP）：补发改由 Poll 负责 */
+        (void)out;
       }
       return;
     }
