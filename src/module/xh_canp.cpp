@@ -19,7 +19,7 @@ constexpr uint32_t kMaxTypes = XH_CANP_CORE_MAX_TYPES;
 constexpr uint32_t kRetransDepth = 8u;
 constexpr uint32_t kPendingSlots = 2u;
 constexpr uint32_t kCfgIntervalMs = 500u;
-constexpr uint8_t kDefaultPeerBurst = 1u; /* 未协商前最保守 */
+constexpr uint8_t kDefaultPeerBurst = 8u; /* 未协商前取较保守值，协商后按对端声明 */
 
 struct TxCacheEntry {
   uint8_t seq;
@@ -205,16 +205,18 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
   s_replayed = 0u;
   s_peer_cfg_known = false;
   s_peer_burst = kDefaultPeerBurst;
-  s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 4u;
+  s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 32u;
   s_cfg_next_ms = 0u;
 
   XH_CAN_ChannelCfg ch_cfg = {
       .priority = 6u,
-      .rx_ring_size = 0u,
+      /* 接收走环形缓冲：中断里只做一次定长拷贝，重组/补发全部在 Poll（线程）里做，
+         避免中断里做重组导致 CAN RX FIFO 溢出（实测会丢 60% 帧）。 */
+      .rx_ring_size = (cfg->rx_ring_size != 0u) ? cfg->rx_ring_size : 4096u,
       .use_ccm = cfg->use_ccm,
       .format = XH_CAN_FRAME_STD,
-      .rx_mode = XH_CAN_RX_MODE_CALLBACK,
-      .on_rx = OnCanRx,
+      .rx_mode = XH_CAN_RX_MODE_RING,
+      .on_rx = nullptr,
       .on_rx_ctx = nullptr,
   };
   void *channel = nullptr;
@@ -326,6 +328,17 @@ void XH_CANP_Poll(void)
     return;
   }
   s_now_ms = XH_OS_TickGet();
+
+  /* 0) 先把中断攒下的帧从接收环取出来做重组（线程上下文） */
+  if (s_channel != nullptr) {
+    uint8_t frame[XH_CANP_FRAME_BYTES];
+    uint8_t len = 0u;
+    uint32_t budget = 256u; /* 单次 Poll 最多处理 256 帧，避免长时间占用线程 */
+    while ((budget > 0u) && (XH_CAN_Read(s_channel, frame, &len) > 0u)) {
+      --budget;
+      OnCanRx(nullptr, frame, len);
+    }
+  }
 
   /* 1) 能力协商：启动后立即广播，之后每 500ms 一次直到收到对端声明 */
   if ((s_cfg_next_ms == 0u) || ((s_now_ms - s_cfg_next_ms) >= kCfgIntervalMs)) {
