@@ -205,7 +205,7 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
   s_replayed = 0u;
   s_peer_cfg_known = false;
   s_peer_burst = kDefaultPeerBurst;
-  s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 3u; /* 默认 = bxCAN 单 FIFO 真实深度 */
+  s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 4u;
   s_cfg_next_ms = 0u;
 
   XH_CAN_ChannelCfg ch_cfg = {
