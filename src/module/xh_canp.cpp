@@ -441,6 +441,8 @@ XH_Status CanpGetStats(XH_CANP_Stats *out)
   out->retrans_requests = s_replayed;
   out->reassembly_timeouts = 0u;
   out->dropped = 0u;
+  out->peer_version = s_peer_version;
+  out->proto_mismatch = s_proto_mismatch;
   return XH_STATUS_OK;
 }
 
