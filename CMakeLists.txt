@@ -1,9 +1,9 @@
 # -----------------------------------------------------------------------------
 # X-HiBer-CANP —— CAN 之上的包协议：大包分片、乱序重组、丢帧续传、CRC 校验。
 #
-# 依赖：X-HiBer-Base、X-HiBer-CAN
+# 依赖：X-HiBer-OS、X-HiBer-CAN
 # 用法：
-#   add_subdirectory(submodules/X-HiBer-Base)
+#   add_subdirectory(submodules/X-HiBer-OS)
 #   add_subdirectory(submodules/X-HiBer-CANP)
 #   target_link_libraries(app PRIVATE xhiber_canp)
 # -----------------------------------------------------------------------------
@@ -29,7 +29,7 @@ target_include_directories(xhiber_canp PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
 
-target_link_libraries(xhiber_canp PUBLIC xhiber_base xhiber_base_os xhiber_can)
+target_link_libraries(xhiber_canp PUBLIC xhiber_os xhiber_can)
 
 set_target_properties(xhiber_canp PROPERTIES
     C_STANDARD 23
