@@ -42,6 +42,7 @@ int main(void)
   CHECK(hdr.seq == 0xABu, "seq");
   CHECK(hdr.frag_idx == 2u, "frag idx");
   CHECK(hdr.total_m1 == 9u, "total_m1");
+  CHECK(hdr.total_len == 10u, "total_len");
   CHECK(!hdr.start && !hdr.last, "flags clear");
 
   XH_CANP_BuildFrame(frame, 62u, 0u, 0u, 0u, true, true);

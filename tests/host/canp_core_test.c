@@ -35,7 +35,7 @@ static void BuildFrames(void)
 {
   s_frag_count = (uint8_t)XH_CANP_FragCount(PAYLOAD_LEN);
   for (uint8_t i = 0u; i < s_frag_count; ++i) {
-    XH_CANP_BuildFrame(s_frames[i], TYPE_ID, 0x11u, i, (uint8_t)(s_frag_count - 1u), i == 0u,
+    XH_CANP_BuildFrame(s_frames[i], TYPE_ID, 0x11u, i, (uint8_t)(PAYLOAD_LEN - 1u), i == 0u,
                        i + 1u == s_frag_count);
     const uint32_t offset = i * XH_CANP_DATA_BYTES;
     for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
@@ -93,7 +93,7 @@ int main(void)
     uint8_t stray[XH_CANP_FRAME_BYTES] = {0};
     uint8_t tmp[XH_CANP_MAX_PACKET];
     /* 只给一片中间片：能接受，但不能立刻交付整包 */
-    XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, 33u, false, false);
+    XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, (uint8_t)(PAYLOAD_LEN - 1u), false, false);
     (void)XH_CANP_CoreRx(&s_core, stray, 10u, OnEmit, nullptr);
     if (XH_CANP_CoreRead(&s_core, TYPE_ID, tmp, sizeof(tmp)) != 0u) {
       printf("FAIL: single middle fragment produced a packet\n");
@@ -102,8 +102,8 @@ int main(void)
     /* 超时后应当请求补片，且请求里的 total_m1 必须是真实的 33，不能是 0 */
     s_req_count = 0u;
     XH_CANP_CoreTick(&s_core, 130u, 400u, OnEmit, nullptr);
-    if ((s_req_count == 0u) || (s_req_total_m1 != 33u)) {
-      printf("FAIL: REQ total_m1=%u (expect 33)\n", s_req_total_m1);
+    if ((s_req_count == 0u) || (s_req_total_m1 != (uint8_t)(PAYLOAD_LEN - 1u))) {
+      printf("FAIL: REQ total_m1=%u (expect %u)\n", s_req_total_m1, (unsigned)(PAYLOAD_LEN - 1u));
       return 1;
     }
     /* 该槽不能污染后续正常包：把它耗到超时释放 */
@@ -158,7 +158,7 @@ int main(void)
     return 1;
   }
   /* 核心按类型 max_size 裁剪（分片按 3 字节对齐，末片可能带填充） */
-  uint32_t expect = XH_CANP_FragCount(PAYLOAD_LEN) * XH_CANP_DATA_BYTES;
+  uint32_t expect = PAYLOAD_LEN;
   if (expect > PAYLOAD_LEN) {
     expect = PAYLOAD_LEN;
   }

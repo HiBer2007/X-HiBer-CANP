@@ -137,8 +137,8 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
     slot->total_m1 = hdr.total_m1;
   }
 
-  const uint32_t frags = (uint32_t)(slot->total_m1) + 1u;
-  if (frags > XH_CANP_MAX_FRAGS) {
+  const uint32_t frags = XH_CANP_FragCount((uint32_t)slot->total_m1 + 1u);
+  if ((frags == 0u) || (frags > XH_CANP_MAX_FRAGS)) {
     slot->used = false;
     return false;
   }
@@ -161,9 +161,10 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
   slot->last_ms = now_ms;
 
   if (XH_CANP_BitmapFull(slot->bitmap, frags)) {
-    /* 整包长度 = 分片数 × 3，最后一片实际长度未知时按整片算；
-       真实长度由模块层在首片头部携带（本核心按 max 长度上交，由上层裁剪） */
-    uint16_t total = (uint16_t)(frags * XH_CANP_DATA_BYTES);
+    /* 精确长度 = total_m1 + 1。以前这里用"分片数 × 3"再按 max_size 裁剪，
+       只有在包长恰好等于 max_size 时才碰巧正确；包长 %3 == 2 时会多出 1 字节
+       （实测发 20 字节收到 21 字节）。现在 total_m1 直接带"包长-1"。 */
+    uint16_t total = (uint16_t)((uint32_t)slot->total_m1 + 1u);
     if (total > type->max_size) {
       total = type->max_size;
     }
@@ -208,7 +209,7 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
           /* 补发请求用「区间」语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾）。
              原来用 3 字节位图，只能表达前 24 片；34 片的包后半段永远请求不到，
              这是投递率长期卡在 ~90% 的主因。 */
-          const uint32_t frags = (uint32_t)slot->total_m1 + 1u;
+          const uint32_t frags = XH_CANP_FragCount((uint32_t)slot->total_m1 + 1u);
           uint32_t start = 0u;
           while ((start < frags) && ((slot->bitmap & (1ull << start)) != 0ull)) {
             ++start;

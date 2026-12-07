@@ -110,7 +110,7 @@ void HandleRequest(const uint8_t *frame)
   /* 区间语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾） */
   const uint32_t first = frame[4];
   const uint32_t count = frame[5];
-  const uint32_t frags = static_cast<uint32_t>(total_m1) + 1u;
+  const uint32_t frags = XH_CANP_FragCount(static_cast<uint32_t>(total_m1) + 1u);
   if ((frags > XH_CANP_MAX_FRAGS) || (first >= frags)) {
     return;
   }
@@ -382,7 +382,7 @@ void CanpPoll(void)
     while ((p.next_frag < frags) && (budget > 0u)) {
       uint8_t out[XH_CANP_FRAME_BYTES] = {0};
       XH_CANP_BuildFrame(out, p.type->type_id, p.seq, static_cast<uint8_t>(p.next_frag),
-                         static_cast<uint8_t>(frags - 1u), p.next_frag == 0u,
+                         static_cast<uint8_t>(p.len - 1u), p.next_frag == 0u,
                          (p.next_frag + 1u) == frags);
       const uint32_t offset = p.next_frag * XH_CANP_DATA_BYTES;
       for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {

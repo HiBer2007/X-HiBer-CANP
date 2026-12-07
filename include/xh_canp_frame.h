@@ -7,7 +7,7 @@
  *   byte0: type_id(6b) | SOS(1b) | LAST(1b)
  *   byte1: seq(8b)            整包序号（滚动）
  *   byte2: frag_idx(8b)       分片下标 0..63
- *   byte3: total_m1(8b)       分片总数 - 1
+ *   byte3: total_m1(8b)       包长 - 1（由此可精确还原长度与分片数）
  *   byte4..6: 数据（每帧 3 字节）
  *
  * 因此单包最大 64 分片 × 3 字节 = 192 字节。
@@ -44,7 +44,8 @@ typedef struct XH_CANP_Header {
   uint8_t type_id;
   uint8_t seq;
   uint8_t frag_idx;
-  uint8_t total_m1;
+  uint8_t total_m1;   /**< 包长 - 1 */
+  uint16_t total_len; /**< = total_m1 + 1 */
   bool start; /**< 是否整包首片 */
   bool last;  /**< 是否整包末片 */
 } XH_CANP_Header;
@@ -98,10 +99,11 @@ static inline bool XH_CANP_ParseFrame(const uint8_t *in7, uint8_t len, XH_CANP_H
   out->seq = in7[1];
   out->frag_idx = in7[2];
   out->total_m1 = in7[3];
-  if (out->frag_idx > out->total_m1) {
+  out->total_len = (uint16_t)(out->total_m1) + 1u;
+  if (out->total_len > XH_CANP_MAX_PACKET) {
     return false;
   }
-  if (out->total_m1 >= XH_CANP_MAX_FRAGS) {
+  if (out->frag_idx >= XH_CANP_FragCount(out->total_len)) {
     return false;
   }
   return true;
