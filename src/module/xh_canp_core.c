@@ -201,18 +201,29 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
       if ((idle >= XH_CANP_CORE_REQ_TIMEOUT_MS) && ((now_ms - slot->req_ms) >= XH_CANP_CORE_REQ_TIMEOUT_MS)) {
         slot->req_ms = now_ms;
         if (emit != nullptr) {
-          /* 控制帧布局：[0]=63|[flags] [1]=cmd [2]=seq [3]=total_m1 [4..6]=缺片位图 */
-          uint8_t req[XH_CANP_FRAME_BYTES] = {0};
-          req[0] = (uint8_t)XH_CANP_CONTROL_TYPE;
-          req[1] = (uint8_t)XH_CANP_CMD_REQ;
-          req[2] = slot->seq;
-          req[3] = slot->total_m1;
-          /* 缺片位图：取前 32 位的补集 */
-          const uint32_t missing_lo = (uint32_t)(~slot->bitmap);
-          req[4] = (uint8_t)(missing_lo & 0xFFu);
-          req[5] = (uint8_t)((missing_lo >> 8) & 0xFFu);
-          req[6] = (uint8_t)((missing_lo >> 16) & 0xFFu);
-          emit(ctx, req);
+          /* 补发请求用「区间」语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾）。
+             原来用 3 字节位图，只能表达前 24 片；34 片的包后半段永远请求不到，
+             这是投递率长期卡在 ~90% 的主因。 */
+          const uint32_t frags = (uint32_t)slot->total_m1 + 1u;
+          uint32_t start = 0u;
+          while ((start < frags) && ((slot->bitmap & (1ull << start)) != 0ull)) {
+            ++start;
+          }
+          if (start < frags) {
+            uint32_t count = 0u;
+            while (((start + count) < frags) &&
+                   ((slot->bitmap & (1ull << (start + count))) == 0ull)) {
+              ++count;
+            }
+            uint8_t req[XH_CANP_FRAME_BYTES] = {0};
+            req[0] = (uint8_t)XH_CANP_CONTROL_TYPE;
+            req[1] = (uint8_t)XH_CANP_CMD_REQ;
+            req[2] = slot->seq;
+            req[3] = slot->total_m1;
+            req[4] = (uint8_t)start;
+            req[5] = (uint8_t)count;
+            emit(ctx, req);
+          }
         }
       }
     }

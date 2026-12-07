@@ -22,7 +22,8 @@ static uint8_t s_frames[64][XH_CANP_FRAME_BYTES];
 static bool s_frag_sent[64];
 static uint8_t s_frag_count;
 static uint32_t s_req_count;
-static uint8_t s_req_bitmap[4];
+static uint8_t s_req_first;
+static uint8_t s_req_count_frags;
 static uint8_t s_req_total_m1;
 static bool s_drop_enabled = true;
 static const uint32_t s_drop_list[3] = {2u, 7u, 20u};
@@ -55,15 +56,19 @@ static void OnEmit(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
   }
   ++s_req_count;
   s_req_total_m1 = frame[3];
-  memcpy(s_req_bitmap, &frame[4], 3u);
+  s_req_first = frame[4];
+  s_req_count_frags = frame[5];
 }
 
 /* 发送端按位图补发 */
 static void ReplayMissing(uint32_t now_ms)
 {
-  for (uint8_t i = 0u; i < s_frag_count; ++i) {
-    const bool missing = (i < 24u) && ((s_req_bitmap[i / 8u] & (1u << (i % 8u))) != 0u);
-    if (missing && !s_frag_sent[i]) {
+  /* 区间语义：[first, first+count)，count==0 表示到末尾 */
+  const uint32_t last = (s_req_count_frags == 0u)
+                            ? (uint32_t)s_frag_count
+                            : ((uint32_t)s_req_first + s_req_count_frags);
+  for (uint32_t i = s_req_first; (i < last) && (i < s_frag_count); ++i) {
+    if (!s_frag_sent[i]) {
       s_frag_sent[i] = true;
       (void)XH_CANP_CoreRx(&s_core, s_frames[i], now_ms, OnEmit, nullptr);
     }
@@ -129,14 +134,23 @@ int main(void)
     return 1;
   }
 
-  /* 超时 → 发 REQ → 补发 → 完成 */
-  now += 30u;
-  XH_CANP_CoreTick(&s_core, now, 200u, OnEmit, nullptr);
-  if (s_req_count == 0u) {
+  /* 超时 → 发 REQ → 补发。区间请求一次只覆盖一段连续缺片，
+     因此要多轮「请求 + 补发」才能收敛（这正是硬件上的真实节奏）。 */
+  bool any_req = false;
+  for (uint32_t round = 0u; round < 8u; ++round) {
+    now += 30u;
+    const uint32_t before = s_req_count;
+    XH_CANP_CoreTick(&s_core, now, 200u, OnEmit, nullptr);
+    if (s_req_count == before) {
+      break;
+    }
+    any_req = true;
+    ReplayMissing(now);
+  }
+  if (!any_req) {
     printf("FAIL: no retransmission request emitted\n");
     return 1;
   }
-  ReplayMissing(now);
 
   const uint16_t got = XH_CANP_CoreRead(&s_core, TYPE_ID, out, sizeof(out));
   if (got == 0u) {

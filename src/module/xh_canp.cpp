@@ -102,12 +102,16 @@ void HandleRequest(const uint8_t *frame)
 {
   const uint8_t seq = frame[2];
   const uint8_t total_m1 = frame[3];
-  const uint32_t missing = static_cast<uint32_t>(frame[4]) |
-                           (static_cast<uint32_t>(frame[5]) << 8) |
-                           (static_cast<uint32_t>(frame[6]) << 16);
+  /* 区间语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾） */
+  const uint32_t first = frame[4];
+  const uint32_t count = frame[5];
   const uint32_t frags = static_cast<uint32_t>(total_m1) + 1u;
-  if (frags > XH_CANP_MAX_FRAGS) {
+  if ((frags > XH_CANP_MAX_FRAGS) || (first >= frags)) {
     return;
+  }
+  uint32_t last = (count == 0u) ? frags : (first + count);
+  if (last > frags) {
+    last = frags;
   }
   for (uint32_t t = 0u; t < s_type_count; ++t) {
     TypeRuntime &type = s_types[t];
@@ -120,10 +124,7 @@ void HandleRequest(const uint8_t *frame)
         continue;
       }
       uint32_t sent = 0u;
-      for (uint32_t frag = 0u; frag < frags; ++frag) {
-        if ((missing & (1ul << frag)) == 0u) {
-          continue;
-        }
+      for (uint32_t frag = first; frag < last; ++frag) {
         uint8_t out[XH_CANP_FRAME_BYTES] = {0};
         XH_CANP_BuildFrame(out, type.type_id, seq, static_cast<uint8_t>(frag), total_m1,
                            frag == 0u, frag + 1u == frags);
