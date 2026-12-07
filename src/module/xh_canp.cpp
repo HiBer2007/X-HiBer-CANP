@@ -325,7 +325,7 @@ void CanpPoll(void)
   if (!s_initialized) {
     return;
   }
-  s_now_ms = XH_OS_TickGet();
+  s_now_ms = XH_OS_v1_TickGet();
 
   /* 0) 先把中断攒下的帧从接收环取出来做重组（线程上下文） */
   if (s_channel != nullptr) {
