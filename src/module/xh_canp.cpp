@@ -51,6 +51,8 @@ TypeRuntime s_types[kMaxTypes];
 uint32_t s_type_count;
 void *s_channel;
 void *s_tx_channel;
+/* 外部传输层（例如裸机 HAL 驱动的 CAN）。非空时完全绕过 X-HiBer-CAN。 */
+const XH_CANP_Transport *s_transport;
 bool s_initialized;
 
 uint32_t s_tx_packets;
@@ -80,6 +82,9 @@ TypeRuntime *FindRuntime(uint8_t type_id)
 /** @brief 发送一帧 7 字节载荷（线程上下文）。 */
 bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
 {
+  if (s_transport != nullptr) {
+    return (s_transport->send(s_transport->ctx, frame, XH_CANP_FRAME_BYTES) == XH_STATUS_OK);
+  }
   if (s_tx_channel == nullptr) {
     return false;
   }
@@ -204,35 +209,38 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   s_peer_burst = kDefaultPeerBurst;
   s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 32u;
   s_cfg_next_ms = 0u;
+  s_transport = cfg->transport;
 
-  XH_CAN_ChannelCfg ch_cfg = {
-      .priority = 6u,
-      /* 接收走环形缓冲：中断里只做一次定长拷贝，重组/补发全部在 Poll（线程）里做，
-         避免中断里做重组导致 CAN RX FIFO 溢出（实测会丢 60% 帧）。 */
-      .rx_ring_size = (cfg->rx_ring_size != 0u) ? cfg->rx_ring_size : 4096u,
-      .use_ccm = cfg->use_ccm,
-      .format = XH_CAN_FRAME_STD,
-      .rx_mode = XH_CAN_RX_MODE_RING,
-      .on_rx = nullptr,
-      .on_rx_ctx = nullptr,
-  };
-  void *channel = nullptr;
-  if (XH_CAN_v1_ChannelRegister(cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main",
-                             cfg->device_id, cfg->channel_id, &ch_cfg, &channel) !=
-      XH_STATUS_OK) {
-    return XH_STATUS_INIT_ERR;
-  }
-  s_channel = channel;
+  if (cfg->transport == nullptr) {
+    XH_CAN_ChannelCfg ch_cfg = {
+        .priority = 6u,
+        /* 接收走环形缓冲：中断里只做一次定长拷贝，重组/补发全部在 Poll（线程）里做，
+           避免中断里做重组导致 CAN RX FIFO 溢出（实测会丢 60% 帧）。 */
+        .rx_ring_size = (cfg->rx_ring_size != 0u) ? cfg->rx_ring_size : 4096u,
+        .use_ccm = cfg->use_ccm,
+        .format = XH_CAN_FRAME_STD,
+        .rx_mode = XH_CAN_RX_MODE_RING,
+        .on_rx = nullptr,
+        .on_rx_ctx = nullptr,
+    };
+    void *channel = nullptr;
+    if (XH_CAN_v1_ChannelRegister(cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main",
+                               cfg->device_id, cfg->channel_id, &ch_cfg, &channel) !=
+        XH_STATUS_OK) {
+      return XH_STATUS_INIT_ERR;
+    }
+    s_channel = channel;
 
-  const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
-  void *tx_channel = nullptr;
-  XH_CAN_ChannelCfg tx_cfg = ch_cfg;
-  tx_cfg.rx_ring_size = 256u; /* 只用于发送，接收环给最小值即可 */
-  if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
-      XH_STATUS_OK) {
-    return XH_STATUS_INIT_ERR;
+    const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
+    void *tx_channel = nullptr;
+    XH_CAN_ChannelCfg tx_cfg = ch_cfg;
+    tx_cfg.rx_ring_size = 256u; /* 只用于发送，接收环给最小值即可 */
+    if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
+        XH_STATUS_OK) {
+      return XH_STATUS_INIT_ERR;
+    }
+    s_tx_channel = tx_channel;
   }
-  s_tx_channel = tx_channel;
   s_initialized = true;
   return XH_STATUS_OK;
 }
@@ -327,8 +335,16 @@ void CanpPoll(void)
   }
   s_now_ms = XH_OS_v1_TickGet();
 
-  /* 0) 先把中断攒下的帧从接收环取出来做重组（线程上下文） */
-  if (s_channel != nullptr) {
+  /* 0) 先把中断攒下的帧从接收环取出来做重组（线程上下文）；外部传输层直接轮询取帧 */
+  if (s_transport != nullptr) {
+    uint8_t frame[XH_CANP_FRAME_BYTES];
+    uint8_t len = 0u;
+    uint32_t budget = 256u;
+    while ((budget > 0u) && (s_transport->recv(s_transport->ctx, frame, &len) > 0u)) {
+      --budget;
+      OnCanRx(nullptr, frame, len);
+    }
+  } else if (s_channel != nullptr) {
     uint8_t frame[XH_CANP_FRAME_BYTES];
     uint8_t len = 0u;
     uint32_t budget = 256u; /* 单次 Poll 最多处理 256 帧，避免长时间占用线程 */

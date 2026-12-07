@@ -17,6 +17,42 @@ namespace CANP {
 /** @brief 当前默认 API 版本；将来加 v2 时把 inline 从 v1 换成 v2 即可切换默认版本。 */
 inline namespace v1 {
 
+/**
+ * @brief 外部 C++ 传输层：用成员函数/捕获式回调给 CANP 供帧，无需经过 X-HiBer-CAN。
+ *
+ * 用法：
+ * @code
+ * XH::CANP::Transport tr;
+ * tr.Bind(&my_driver, &MyDriver::SendFrame, &MyDriver::RecvFrame);
+ * XH_CANP_Config cfg = { ... };
+ * cfg.transport = tr.Raw();
+ * XH::CANP::Core::Init(&cfg);
+ * @endcode
+ */
+class Transport {
+ public:
+  template <typename TCtx>
+  void Bind(TCtx *ctx, XH_Status (*send)(TCtx *, const uint8_t *, uint8_t),
+            uint32_t (*recv)(TCtx *, uint8_t *, uint8_t *)) {
+    raw_.ctx = static_cast<void *>(ctx);
+    raw_.send = reinterpret_cast<XH_Status (*)(void *, const uint8_t *, uint8_t)>(send);
+    raw_.recv = reinterpret_cast<uint32_t (*)(void *, uint8_t *, uint8_t *)>(recv);
+  }
+
+  /** @brief 直接填函数指针（C 风格）。 */
+  void BindRaw(void *ctx, XH_Status (*send)(void *, const uint8_t *, uint8_t),
+               uint32_t (*recv)(void *, uint8_t *, uint8_t *)) {
+    raw_.ctx = ctx;
+    raw_.send = send;
+    raw_.recv = recv;
+  }
+
+  const XH_CANP_Transport *Raw() const { return &raw_; }
+
+ private:
+  XH_CANP_Transport raw_ = {nullptr, nullptr, nullptr};
+};
+
 /** @brief 包层全局（初始化、启动、泵、统计）。 */
 class Core {
  public:
