@@ -31,8 +31,8 @@ class Type {
   Type() = default;
   explicit Type(void *handle) : handle_(handle) {}
 
-  /** @brief 注册包类型；ns 用于调试与查找。 */
-  static XH_Status Register(const char *ns, uint8_t type_id, Type *out);
+  /** @brief 注册包类型；cfg 可为 nullptr 用默认，ns 用于调试与查找。 */
+  static XH_Status Register(const char *ns, uint8_t type_id, const XH_CANP_TypeCfg *cfg, Type *out);
 
   /** @brief 发送一个包（自动分片、重传、序号管理）。 */
   XH_Status Send(const void *data, uint16_t len, uint32_t timeout_ms = 0u);

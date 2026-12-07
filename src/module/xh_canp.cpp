@@ -411,10 +411,10 @@ XH_Status Core::Start() { return CanpStart(); }
 void Core::Poll() { CanpPoll(); }
 XH_Status Core::Stats(XH_CANP_Stats *out) { return CanpGetStats(out); }
 
-XH_Status Type::Register(const char *ns, uint8_t type_id, Type *out)
+XH_Status Type::Register(const char *ns, uint8_t type_id, const XH_CANP_TypeCfg *cfg, Type *out)
 {
   void *handle = nullptr;
-  const XH_Status st = CanpRegisterType(ns, type_id, &handle);
+  const XH_Status st = CanpRegisterType(ns, type_id, cfg, &handle);
   if (out != nullptr) {
     out->handle_ = (st == XH_STATUS_OK) ? handle : nullptr;
   }
@@ -444,10 +444,10 @@ XH_Status XH_CANP_Start(void) { return XH::CANP::Core::Start(); }
 void XH_CANP_Poll(void) { XH::CANP::Core::Poll(); }
 XH_Status XH_CANP_GetStats(XH_CANP_Stats *out) { return XH::CANP::Core::Stats(out); }
 
-XH_Status XH_CANP_RegisterType(const char *ns, uint8_t type_id, void **out)
+XH_Status XH_CANP_RegisterType(const char *ns, uint8_t type_id, const XH_CANP_TypeCfg *cfg, void **out)
 {
   XH::CANP::Type type;
-  const XH_Status st = XH::CANP::Type::Register(ns, type_id, &type);
+  const XH_Status st = XH::CANP::Type::Register(ns, type_id, cfg, &type);
   if (out != nullptr) {
     *out = type.Handle();
   }
