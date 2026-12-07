@@ -140,15 +140,18 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
 
   if (!XH_CANP_BitmapTest(slot->bitmap, hdr.frag_idx)) {
     const uint32_t offset = hdr.frag_idx * XH_CANP_DATA_BYTES;
-    const uint32_t len = (hdr.frag_idx + 1u < frags) ? XH_CANP_DATA_BYTES
-                                                     : (XH_CANP_MAX_PACKET - offset);
-    uint32_t copy = len;
+    /* 每帧载荷固定带 XH_CANP_DATA_BYTES 字节数据；末片实际有效字节由
+       上层按真实包长裁剪，这里绝不可超过一帧能携带的字节数，
+       否则会从 7 字节帧缓冲越界读（曾导致读穿 RAM 顶 0x20020000 的 HardFault）。 */
+    uint32_t copy = XH_CANP_DATA_BYTES;
     if ((offset + copy) > XH_CANP_MAX_PACKET) {
-      copy = XH_CANP_MAX_PACKET - offset;
+      copy = (offset < XH_CANP_MAX_PACKET) ? (XH_CANP_MAX_PACKET - offset) : 0u;
     }
-    memcpy(&slot->data[offset], &frame[XH_CANP_HEADER_BYTES], copy);
-    XH_CANP_BitmapSet(&slot->bitmap, hdr.frag_idx);
-    slot->received += copy;
+    if (copy > 0u) {
+      memcpy(&slot->data[offset], &frame[XH_CANP_HEADER_BYTES], copy);
+      XH_CANP_BitmapSet(&slot->bitmap, hdr.frag_idx);
+      slot->received += copy;
+    }
   }
   slot->last_ms = now_ms;
 
