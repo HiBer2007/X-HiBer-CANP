@@ -59,13 +59,8 @@ uint32_t s_rx_frames;
 uint32_t s_replayed;
 uint32_t s_now_ms;
 
-/* 中断里不直接发帧：只暂存，Poll 里再发 */
-uint8_t s_pending_frame[XH_CANP_FRAME_BYTES];
-volatile bool s_pending_frame_valid;
-volatile bool s_in_isr;
-
 /* 能力协商状态 */
-uint8_t s_local_burst = 4u;   /**< 本端可接受的连续帧数（由 cfg 覆盖） */
+uint8_t s_local_burst = 32u;   /**< 本端可接受的连续帧数（由 cfg 覆盖） */
 uint8_t s_peer_burst = kDefaultPeerBurst;
 bool s_peer_cfg_known;
 uint32_t s_cfg_next_ms;
@@ -94,21 +89,14 @@ bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
   return true;
 }
 
-/** @brief 重组核心的补发回调：中断里只暂存一帧，线程里直接发。 */
+/** @brief 重组核心的补发回调：本库接收在线程上下文，直接发帧。 */
 void EmitFrame(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
 {
   (void)ctx;
-  if (s_in_isr) {
-    for (uint32_t i = 0u; i < XH_CANP_FRAME_BYTES; ++i) {
-      s_pending_frame[i] = frame[i];
-    }
-    s_pending_frame_valid = true;
-    return;
-  }
   (void)EmitNow(frame);
 }
 
-/** @brief 响应对端 REQ：从缓存补发（中断里只暂存一帧，其余靠对端再请求）。 */
+/** @brief 响应对端 REQ：从缓存把缺片一次性补发出去。 */
 void HandleRequest(const uint8_t *frame)
 {
   const uint8_t seq = frame[2];
@@ -167,9 +155,10 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
   ++s_rx_frames;
   if ((data[0] & 0x3Fu) == XH_CANP_CONTROL_TYPE) {
     if (data[1] == XH_CANP_CMD_REQ) {
-      s_in_isr = true;
+      /* 本库接收走环形缓冲，OnCanRx 在线程上下文执行：补发帧直接发出去，
+         不要再经过「中断里只暂存一帧」的 s_pending_frame，否则一次 REQ
+         只能补回 1 片，缺片多的包永远凑不齐。 */
       HandleRequest(data);
-      s_in_isr = false;
     } else if (data[1] == XH_CANP_CMD_CFG) {
       HandleCfg(data);
     }
@@ -355,13 +344,7 @@ void XH_CANP_Poll(void)
     }
   }
 
-  /* 2) 中断暂存的补发帧 */
-  if (s_pending_frame_valid) {
-    s_pending_frame_valid = false;
-    (void)EmitNow(s_pending_frame);
-  }
-
-  /* 3) 按对端协商窗口推进分片：每次 Poll 每包最多发 peer_burst 帧 */
+  /* 2) 按对端协商窗口推进分片：每次 Poll 每包最多发 peer_burst 帧 */
   for (uint32_t i = 0u; i < kPendingSlots; ++i) {
     PendingTx &p = s_pending[i];
     if (!p.active || (p.type == nullptr)) {
