@@ -47,10 +47,8 @@ uint32_t s_rx_frames;
 uint32_t s_replayed;
 uint32_t s_now_ms;
 /* 中断里不直接发帧：只把要补发的帧暂存，由 Poll 在线程上下文发出 */
-constexpr uint32_t kPendingFrames = 16u;
-uint8_t s_pending_frames[kPendingFrames][XH_CANP_FRAME_BYTES];
-volatile uint32_t s_pending_head;
-volatile uint32_t s_pending_tail;
+uint8_t s_pending_frame[XH_CANP_FRAME_BYTES];
+volatile bool s_pending_frame_valid;
 volatile bool s_in_isr; /**< 软件时间戳：由 Poll 更新，中断里只读，避免在 ISR 中调 RTOS API */
 
 TypeRuntime *FindRuntime(uint8_t type_id)
@@ -286,15 +284,11 @@ void XH_CANP_Poll(void)
   if (!s_initialized) {
     return;
   }
-  while (s_pending_tail != s_pending_head) {
-    if (s_tx_channel == nullptr) {
-      break;
+  if (s_pending_frame_valid) {
+    s_pending_frame_valid = false;
+    if (s_tx_channel != nullptr) {
+      (void)XH_CAN_Write(s_tx_channel, s_pending_frame, XH_CANP_FRAME_BYTES, 0u);
     }
-    if (XH_CAN_Write(s_tx_channel, s_pending_frames[s_pending_tail], XH_CANP_FRAME_BYTES, 0u) !=
-        XH_STATUS_OK) {
-      break; /* 帧层忙：留到下一次 Poll */
-    }
-    s_pending_tail = (s_pending_tail + 1u) % kPendingFrames;
   }
   s_now_ms = XH_OS_TickGet();
   XH_CANP_CoreTick(&s_core, s_now_ms, 200u, EmitFrame, nullptr);
