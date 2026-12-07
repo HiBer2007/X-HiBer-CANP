@@ -19,7 +19,8 @@ if(NOT XH_CANP_LIB_TYPE MATCHES "^(STATIC|OBJECT)$")
 endif()
 set(XH_CANP_USE_CCM "OFF" CACHE BOOL "Enable X-HiBer-CCM accelerated buffers")
 add_library(xhiber_canp ${XH_CANP_LIB_TYPE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/module/xh_canp.cpp
+    /src/module/xh_canp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/module/xh_canp_core.c
 )
 
 add_library(XH::canp ALIAS xhiber_canp)
