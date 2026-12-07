@@ -19,7 +19,7 @@ constexpr uint32_t kMaxTypes = XH_CANP_CORE_MAX_TYPES;
 constexpr uint32_t kRetransDepth = 8u;
 constexpr uint32_t kPendingSlots = 2u;
 constexpr uint32_t kCfgIntervalMs = 500u;
-constexpr uint8_t kDefaultPeerBurst = 8u; /* 未协商前取较保守值，协商后按对端声明 */
+constexpr uint8_t kDefaultPeerBurst = 32u; /* 未协商前按本端能力上限推进；协商到达后按对端声明 */
 constexpr uint32_t kMaxReplayPerReq = 8u; /* 一次 REQ 最多补发的分片数 */
 
 struct TxCacheEntry {
@@ -381,7 +381,7 @@ void XH_CANP_Poll(void)
     }
   }
 
-  XH_CANP_CoreTick(&s_core, s_now_ms, 600u, EmitFrame, nullptr);
+  XH_CANP_CoreTick(&s_core, s_now_ms, 400u, EmitFrame, nullptr);
 }
 
 XH_Status XH_CANP_GetStats(XH_CANP_Stats *out)
