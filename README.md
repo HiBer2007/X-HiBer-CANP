@@ -36,7 +36,7 @@ CAN **数据包层**：把超过 8 字节的数据切成 CAN 帧发送，在对�
 ## 快速开始
 
 ```cmake
-add_subdirectory(submodules/X-HiBer-Base)
+add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-CCM)
 add_subdirectory(submodules/X-HiBer-CAN)
 add_subdirectory(submodules/X-HiBer-CANP)
