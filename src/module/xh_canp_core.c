@@ -61,8 +61,14 @@ int32_t XH_CANP_CoreAddType(XH_CANP_Core *core, uint8_t type_id, uint16_t max_si
   return (int32_t)core->type_count++;
 }
 
-/** @brief 找到或创建可用的重组槽。 */
-static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t now_ms)
+/** @brief 找到或创建可用的重组槽。
+ *
+ * allow_create 为 false 时只允许复用同序号的已有槽：非首片在没有对应槽时
+ * 直接丢弃，绝不能新建槽——否则会留下 total_m1 仍为 0 的「僵尸槽」，
+ * 进而触发 REQ(total_m1=0)，对端据此补发出 3 字节的假整包。
+ */
+static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t now_ms,
+                                 bool allow_create)
 {
   /* 同序号槽直接复用 */
   for (uint32_t i = 0u; i < type->slot_count; ++i) {
@@ -70,6 +76,9 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t 
     if (slot->used && (slot->seq == seq)) {
       return slot;
     }
+  }
+  if (!allow_create) {
+    return nullptr;
   }
   /* 找空闲槽 */
   for (uint32_t i = 0u; i < type->slot_count; ++i) {
@@ -121,7 +130,7 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
     return false;
   }
 
-  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, now_ms);
+  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, now_ms, hdr.start);
   if (slot == nullptr) {
     return false;
   }
@@ -187,7 +196,8 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
         continue;
       }
       const uint32_t idle = now_ms - slot->last_ms;
-      if (idle >= give_up_ms) {
+      if ((idle >= give_up_ms) || (slot->bitmap == 0u)) {
+        /* 超时或从未收到任何分片：释放，避免占用槽位 */
         slot->used = false;
         ++type->dropped;
         continue;

@@ -80,6 +80,28 @@ int main(void)
   }
   BuildFrames();
 
+  /* 回归：非首片在没有对应重组槽时必须丢弃，不得新建 total_m1=0 的僵尸槽。
+     历史上这里会留下僵尸槽 → CoreTick 发出 REQ(total_m1=0) → 对端补发一片
+     → 接收端凑出 3 字节的假整包（硬件上表现为 pbad 持续增长）。 */
+  {
+    uint8_t stray[XH_CANP_FRAME_BYTES] = {0};
+    uint8_t tmp[XH_CANP_MAX_PACKET];
+    XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, 33u, false, false);
+    if (XH_CANP_CoreRx(&s_core, stray, 10u, OnEmit, nullptr)) {
+      printf("FAIL: stray non-start fragment accepted\n");
+      return 1;
+    }
+    XH_CANP_CoreTick(&s_core, 100u, 200u, OnEmit, nullptr);
+    if (s_req_count != 0u) {
+      printf("FAIL: REQ emitted for stray fragment\n");
+      return 1;
+    }
+    if (XH_CANP_CoreRead(&s_core, TYPE_ID, tmp, sizeof(tmp)) != 0u) {
+      printf("FAIL: packet produced from stray fragment\n");
+      return 1;
+    }
+  }
+
   /* 首轮：丢 3 片 */
   uint32_t now = 1000u;
   for (uint8_t i = 0u; i < s_frag_count; ++i) {
