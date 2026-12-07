@@ -1,5 +1,5 @@
 /**
- * @file    xh_canp_c.h
+ * @file    xh_canp.h
  * @brief   X-HiBer-CANP 的 C ABI 接口。
  *
  * 在 X-HiBer-CAN 的信道之上提供"包"语义：

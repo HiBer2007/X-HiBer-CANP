@@ -3,14 +3,14 @@
  * @brief   X-HiBer-CANP 的权威接口（C++）。
  *
  * 这是**默认接口**：用户与其余 X-HiBer 库都直接用这里的类。
- * `xh_canp_c.h` 里的 C 函数是浅封装兼容层，转调这些类。
+ * `xh_canp.h` 里的 C 函数是浅封装兼容层，转调这些类。
  *
  * 约定：无虚函数、无异常、无 RTTI、无动态分配；包类型句柄内嵌在对象里。
  */
 #ifndef XH_CANP_HPP
 #define XH_CANP_HPP
 
-#include "xh_canp_c.h"
+#include "xh_canp.h"
 
 namespace XH {
 namespace CANP {

@@ -10,7 +10,7 @@
 
 #include <cstring>
 
-#include "xh_can_c.h"
+#include "xh_can.h"
 #include "xh_canp_core.h"
 
 namespace {
