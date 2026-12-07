@@ -1,0 +1,138 @@
+/**
+ * @file    xh_canp_frame.h
+ * @brief   X-HiBer-CANP 的线上帧格式与纯函数工具（不含 HAL / RTOS 依赖）。
+ *
+ * 每个 CAN 帧载荷 7 字节（TAG 编址模式下信道号占用 1 字节，故统一按 7 字节设计）：
+ *
+ *   byte0: type_id(6b) | SOS(1b) | LAST(1b)
+ *   byte1: seq(8b)            整包序号（滚动）
+ *   byte2: frag_idx(8b)       分片下标 0..63
+ *   byte3: total_m1(8b)       分片总数 - 1
+ *   byte4..6: 数据（每帧 3 字节）
+ *
+ * 因此单包最大 64 分片 × 3 字节 = 192 字节。
+ * 控制帧使用保留类型 63，byte1 为命令字（REQ/NACK），byte2..6 为参数。
+ */
+#ifndef XH_CANP_FRAME_H
+#define XH_CANP_FRAME_H
+
+#include "xh_def.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum XH_CANP_FrameConst : uint32_t {
+  XH_CANP_FRAME_BYTES = 7,      /**< 每帧载荷字节数 */
+  XH_CANP_HEADER_BYTES = 4,     /**< 头长度 */
+  XH_CANP_DATA_BYTES = 3,       /**< 每帧数据字节数 */
+  XH_CANP_MAX_FRAGS = 64,       /**< 最大分片数 */
+  XH_CANP_MAX_PACKET = 192,     /**< 最大包长 = 64 × 3 */
+  XH_CANP_CONTROL_TYPE = 63,    /**< 保留给控制帧的类型号 */
+  XH_CANP_DATA_TYPE_MAX = 62    /**< 可用数据类型号 0..62 */
+} XH_CANP_FrameConst;
+
+/** @brief 控制帧命令。 */
+typedef enum XH_CANP_Cmd : uint8_t {
+  XH_CANP_CMD_REQ = 1,  /**< 请求补发指定分片 */
+  XH_CANP_CMD_NAK = 2   /**< 整包不可用（缓存已淘汰） */
+} XH_CANP_Cmd;
+
+/** @brief 解析后的帧头。 */
+typedef struct XH_CANP_Header {
+  uint8_t type_id;
+  uint8_t seq;
+  uint8_t frag_idx;
+  uint8_t total_m1;
+  bool start; /**< 是否整包首片 */
+  bool last;  /**< 是否整包末片 */
+} XH_CANP_Header;
+
+/** @brief 分片数量：包长 → 分片数（0 长度返回 0）。 */
+static inline uint32_t XH_CANP_FragCount(uint32_t len)
+{
+  if (len == 0u) {
+    return 0u;
+  }
+  return (len + XH_CANP_DATA_BYTES - 1u) / XH_CANP_DATA_BYTES;
+}
+
+/** @brief 第 index 片的数据长度（最后一片可能不足）。 */
+static inline uint32_t XH_CANP_FragLen(uint32_t total_len, uint32_t index)
+{
+  const uint32_t frags = XH_CANP_FragCount(total_len);
+  if (index >= frags) {
+    return 0u;
+  }
+  if (index + 1u < frags) {
+    return XH_CANP_DATA_BYTES;
+  }
+  return total_len - (index * XH_CANP_DATA_BYTES);
+}
+
+/** @brief 由序号与分片信息组帧头到 7 字节缓冲。 */
+static inline void XH_CANP_BuildFrame(uint8_t *out7,
+                                      uint8_t type_id,
+                                      uint8_t seq,
+                                      uint8_t frag_idx,
+                                      uint8_t total_m1,
+                                      bool start,
+                                      bool last)
+{
+  out7[0] = (uint8_t)((type_id & 0x3Fu) | (start ? 0x40u : 0u) | (last ? 0x80u : 0u));
+  out7[1] = seq;
+  out7[2] = frag_idx;
+  out7[3] = total_m1;
+}
+
+/** @brief 解析 7 字节帧。返回 false 表示长度或格式不合法。 */
+static inline bool XH_CANP_ParseFrame(const uint8_t *in7, uint8_t len, XH_CANP_Header *out)
+{
+  if ((in7 == nullptr) || (out == nullptr) || (len < XH_CANP_FRAME_BYTES)) {
+    return false;
+  }
+  out->type_id = (uint8_t)(in7[0] & 0x3Fu);
+  out->start = (in7[0] & 0x40u) != 0u;
+  out->last = (in7[0] & 0x80u) != 0u;
+  out->seq = in7[1];
+  out->frag_idx = in7[2];
+  out->total_m1 = in7[3];
+  if (out->frag_idx > out->total_m1) {
+    return false;
+  }
+  if (out->total_m1 >= XH_CANP_MAX_FRAGS) {
+    return false;
+  }
+  return true;
+}
+
+/** @brief 位图操作：置位/查询/是否全满。 */
+static inline void XH_CANP_BitmapSet(uint64_t *bitmap, uint32_t index)
+{
+  if ((bitmap != nullptr) && (index < 64u)) {
+    *bitmap |= (1ull << index);
+  }
+}
+
+static inline bool XH_CANP_BitmapTest(uint64_t bitmap, uint32_t index)
+{
+  return (index < 64u) && ((bitmap & (1ull << index)) != 0u);
+}
+
+/** @brief 前 count 位是否全部置位。 */
+static inline bool XH_CANP_BitmapFull(uint64_t bitmap, uint32_t count)
+{
+  if (count == 0u) {
+    return false;
+  }
+  if (count >= 64u) {
+    return bitmap == ~0ull;
+  }
+  return (bitmap & ((1ull << count) - 1ull)) == ((1ull << count) - 1ull);
+}
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XH_CANP_FRAME_H */
