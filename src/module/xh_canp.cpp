@@ -19,6 +19,8 @@ constexpr uint32_t kMaxTypes = XH_CANP_CORE_MAX_TYPES;
 constexpr uint32_t kRetransDepth = 8u;
 constexpr uint32_t kPendingSlots = 2u;
 constexpr uint32_t kCfgIntervalMs = 500u;
+/* 线上协议版本：2 = total_m1 携带「包长-1」。1 是旧的「分片数-1」，两者不兼容。 */
+constexpr uint8_t kProtoVersion = 2u;
 constexpr uint8_t kDefaultPeerBurst = 8u; /* 未协商前的保守窗口；协商到达后按对端声明 */
 constexpr uint32_t kMaxReplayPerReq = 8u; /* 一次 REQ 最多补发的分片数 */
 
@@ -65,6 +67,10 @@ uint32_t s_now_ms;
 /* 能力协商状态 */
 uint8_t s_local_burst = 32u;   /**< 本端可接受的连续帧数（由 cfg 覆盖） */
 uint8_t s_peer_burst = kDefaultPeerBurst;
+/* 对端协议版本（0 = 还没收到过声明）；不兼容时拒绝发送数据包 */
+uint8_t s_peer_version;
+bool s_peer_incompatible;
+uint32_t s_proto_mismatch;
 bool s_peer_cfg_known;
 uint32_t s_cfg_next_ms;
 PendingTx s_pending[kPendingSlots];
@@ -153,6 +159,18 @@ void HandleRequest(const uint8_t *frame)
 /** @brief 处理对端能力声明。 */
 void HandleCfg(const uint8_t *frame)
 {
+  /* 版本不一致就别硬跑：total_m1 的语义在 v2 变了，混跑会重组出错误长度。
+     这里只记录并拒绝发送，避免把错误数据交给上层。 */
+  s_peer_version = frame[6];
+  if (s_peer_version != kProtoVersion) {
+    if (!s_peer_incompatible) {
+      ++s_proto_mismatch;
+    }
+    s_peer_incompatible = true;
+    s_peer_cfg_known = true; /* 已知，不必再反复广播 */
+    return;
+  }
+  s_peer_incompatible = false;
   const uint8_t burst = frame[4];
   s_peer_burst = (burst == 0u) ? 1u : ((burst > 32u) ? 32u : burst);
   s_peer_cfg_known = true;
@@ -206,6 +224,9 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   s_rx_frames = 0u;
   s_replayed = 0u;
   s_peer_cfg_known = false;
+  s_peer_version = 0u;
+  s_peer_incompatible = false;
+  s_proto_mismatch = 0u;
   s_peer_burst = kDefaultPeerBurst;
   s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 32u;
   s_cfg_next_ms = 0u;
@@ -294,6 +315,10 @@ XH_Status CanpSend(void *type_handle, const void *data, uint16_t len, uint32_t t
   if (XH_CANP_FragCount(len) > XH_CANP_MAX_FRAGS) {
     return XH_STATUS_SIZE_ERR;
   }
+  if (s_peer_incompatible) {
+    /* 对端协议版本不兼容：宁可报错，也不要发出去让对方重组出错 */
+    return XH_STATUS_NOT_SUPPORT;
+  }
 
   PendingTx *slot = nullptr;
   for (uint32_t i = 0u; i < kPendingSlots; ++i) {
@@ -365,7 +390,7 @@ void CanpPoll(void)
       cfg[1] = static_cast<uint8_t>(XH_CANP_CMD_CFG);
       cfg[4] = s_local_burst;
       cfg[5] = static_cast<uint8_t>(XH_CANP_MAX_PACKET);
-      cfg[6] = 1u; /* 版本 */
+      cfg[6] = kProtoVersion;
       (void)EmitNow(cfg);
       s_cfg_next_ms = s_now_ms;
     }

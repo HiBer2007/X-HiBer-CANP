@@ -77,6 +77,16 @@ typedef struct XH_CANP_Stats {
   uint32_t retrans_requests;
   uint32_t reassembly_timeouts;
   uint32_t dropped;
+  /**
+   * @brief 对端上报的线上协议版本；0 表示还没收到过对端 CFG。
+   *        当前版本为 2（total_m1 携带"包长-1"），1 为旧版的"分片数-1"。
+   */
+  uint8_t peer_version;
+  /**
+   * @brief 版本不兼容的检测次数；非 0 表示对端协议版本不同，
+   *        本库已**拒绝发送数据包**（Send 返回 XH_STATUS_NOT_SUPPORT）。
+   */
+  uint32_t proto_mismatch;
 } XH_CANP_Stats;
 
 XH_Status XH_CANP_v1_Init(const XH_CANP_Config *cfg);
