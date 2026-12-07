@@ -45,6 +45,7 @@ uint32_t s_tx_frames;
 uint32_t s_rx_packets;
 uint32_t s_rx_frames;
 uint32_t s_replayed;
+uint32_t s_now_ms; /**< 软件时间戳：由 Poll 更新，中断里只读，避免在 ISR 中调 RTOS API */
 
 TypeRuntime *FindRuntime(uint8_t type_id)
 {
@@ -126,7 +127,7 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
     }
     return;
   }
-  if (XH_CANP_CoreRx(&s_core, data, XH_OS_TickGet(), EmitFrame, nullptr)) {
+  if (XH_CANP_CoreRx(&s_core, data, s_now_ms, EmitFrame, nullptr)) {
     ++s_rx_packets;
   }
 }
@@ -277,7 +278,8 @@ void XH_CANP_Poll(void)
   if (!s_initialized) {
     return;
   }
-  XH_CANP_CoreTick(&s_core, XH_OS_TickGet(), 200u, EmitFrame, nullptr);
+  s_now_ms = XH_OS_TickGet();
+  XH_CANP_CoreTick(&s_core, s_now_ms, 200u, EmitFrame, nullptr);
 }
 
 XH_Status XH_CANP_GetStats(XH_CANP_Stats *out)
