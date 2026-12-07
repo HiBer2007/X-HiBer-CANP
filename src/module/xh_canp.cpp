@@ -45,7 +45,11 @@ uint32_t s_tx_frames;
 uint32_t s_rx_packets;
 uint32_t s_rx_frames;
 uint32_t s_replayed;
-uint32_t s_now_ms; /**< 软件时间戳：由 Poll 更新，中断里只读，避免在 ISR 中调 RTOS API */
+uint32_t s_now_ms;
+/* 中断里不直接发帧：只把要补发的帧暂存，由 Poll 在线程上下文发出 */
+uint8_t s_pending_frame[XH_CANP_FRAME_BYTES];
+volatile bool s_pending_frame_valid;
+volatile bool s_in_isr; /**< 软件时间戳：由 Poll 更新，中断里只读，避免在 ISR 中调 RTOS API */
 
 TypeRuntime *FindRuntime(uint8_t type_id)
 {
@@ -123,7 +127,9 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
   ++s_rx_frames;
   if ((data[0] & 0x3Fu) == XH_CANP_CONTROL_TYPE) {
     if (data[1] == XH_CANP_CMD_REQ) {
+      s_in_isr = true;
       HandleRequest(data);
+      s_in_isr = false;
     }
     return;
   }
@@ -277,6 +283,12 @@ void XH_CANP_Poll(void)
 {
   if (!s_initialized) {
     return;
+  }
+  if (s_pending_frame_valid) {
+    s_pending_frame_valid = false;
+    if (s_tx_channel != nullptr) {
+      (void)XH_CAN_Write(s_tx_channel, s_pending_frame, XH_CANP_FRAME_BYTES, 0u);
+    }
   }
   s_now_ms = XH_OS_TickGet();
   XH_CANP_CoreTick(&s_core, s_now_ms, 200u, EmitFrame, nullptr);
