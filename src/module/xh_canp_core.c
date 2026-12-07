@@ -82,12 +82,15 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint32_t 
       return slot;
     }
   }
-  /* 全忙：抢占最久未更新的槽（乱序场景下保证新包能进来） */
+  /* 全忙：只抢占"久未更新"的槽（默认 50ms），避免把正在重组的包踢掉 */
   XH_CANP_Slot *oldest = &type->slots[0];
   for (uint32_t i = 1u; i < type->slot_count; ++i) {
     if (type->slots[i].last_ms < oldest->last_ms) {
       oldest = &type->slots[i];
     }
+  }
+  if ((now_ms - oldest->last_ms) < 50u) {
+    return nullptr; /* 所有槽都在活跃重组中：丢弃该片，等对端重传 */
   }
   ++type->dropped;
   memset(oldest, 0, sizeof(*oldest));
