@@ -230,6 +230,7 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
   const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
   void *tx_channel = nullptr;
   XH_CAN_ChannelCfg tx_cfg = ch_cfg;
+  tx_cfg.rx_ring_size = 256u; /* 只用于发送，接收环给最小值即可 */
   if (XH_CAN_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
       XH_STATUS_OK) {
     return XH_STATUS_INIT_ERR;
