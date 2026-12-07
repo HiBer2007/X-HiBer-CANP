@@ -20,6 +20,7 @@ constexpr uint32_t kRetransDepth = 8u;
 constexpr uint32_t kPendingSlots = 2u;
 constexpr uint32_t kCfgIntervalMs = 500u;
 constexpr uint8_t kDefaultPeerBurst = 8u; /* 未协商前取较保守值，协商后按对端声明 */
+constexpr uint32_t kMaxReplayPerReq = 8u; /* 一次 REQ 最多补发的分片数 */
 
 struct TxCacheEntry {
   uint8_t seq;
@@ -118,6 +119,7 @@ void HandleRequest(const uint8_t *frame)
       if ((entry.len == 0u) || (entry.seq != seq)) {
         continue;
       }
+      uint32_t sent = 0u;
       for (uint32_t frag = 0u; frag < frags; ++frag) {
         if ((missing & (1ul << frag)) == 0u) {
           continue;
@@ -131,6 +133,11 @@ void HandleRequest(const uint8_t *frame)
         }
         EmitFrame(nullptr, out);
         ++s_replayed;
+        /* 分批补发：一次 REQ 最多补 kMaxReplayPerReq 片。整槽全缺时一次性灌 34 帧
+           会撑爆对端接收侧，反而触发新一轮丢帧与 REQ 风暴。 */
+        if (++sent >= kMaxReplayPerReq) {
+          break;
+        }
       }
       return;
     }
