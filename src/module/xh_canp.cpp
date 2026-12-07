@@ -235,7 +235,10 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
     void *tx_channel = nullptr;
     XH_CAN_ChannelCfg tx_cfg = ch_cfg;
     tx_cfg.rx_ring_size = 256u; /* 只用于发送，接收环给最小值即可 */
-    if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:tx", peer, -1, &tx_cfg, &tx_channel) !=
+    /* 发送信道沿用配置里的信道号：固定信道号才能和"不用本库"的对端（例如裸机 HAL
+       驱动）互通——对端必须知道往 data[0] 里填哪个号。 */
+    const int32_t tx_ch = (cfg->channel_id >= 0) ? cfg->channel_id : -1;
+    if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:tx", peer, tx_ch, &tx_cfg, &tx_channel) !=
         XH_STATUS_OK) {
       return XH_STATUS_INIT_ERR;
     }
