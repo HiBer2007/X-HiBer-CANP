@@ -197,8 +197,8 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
       const uint32_t age = now_ms - slot->first_ms;
       /* 绝对寿命上限：补发帧会不断刷新 last_ms，若只看 idle，槽会被对端的补发
          永久"续命"，导致陈旧槽长期占位并持续产生 REQ，长跑后拖垮投递率。
-         这里同时看槽的建立时间，超过 give_up_ms 一律回收。 */
-      if ((age >= give_up_ms) || (idle >= give_up_ms) || (slot->bitmap == 0u)) {
+         这里同时看槽的建立时间，超过 10×give_up_ms（默认 2 秒）一律回收。`n         取 10 倍是因为当前对端分片节奏下整包重组可能要 170ms 左右，`n         用 1 倍会把正常重组也砍掉。 */
+      if ((age >= (give_up_ms * 10u)) || (idle >= give_up_ms) || (slot->bitmap == 0u)) {
         slot->used = false;
         ++type->dropped;
         continue;
