@@ -85,6 +85,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
       slot->used = true;
       slot->seq = seq;
       slot->total_m1 = total_m1;
+      slot->first_ms = now_ms;
       slot->last_ms = now_ms;
       return slot;
     }
@@ -101,6 +102,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
   oldest->used = true;
   oldest->seq = seq;
   oldest->total_m1 = total_m1;
+  oldest->first_ms = now_ms;
   oldest->last_ms = now_ms;
   return oldest;
 }
@@ -192,8 +194,11 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
         continue;
       }
       const uint32_t idle = now_ms - slot->last_ms;
-      if ((idle >= give_up_ms) || (slot->bitmap == 0u)) {
-        /* 超时或从未收到任何分片：释放，避免占用槽位 */
+      const uint32_t age = now_ms - slot->first_ms;
+      /* 绝对寿命上限：补发帧会不断刷新 last_ms，若只看 idle，槽会被对端的补发
+         永久"续命"，导致陈旧槽长期占位并持续产生 REQ，长跑后拖垮投递率。
+         这里同时看槽的建立时间，超过 give_up_ms 一律回收。 */
+      if ((age >= give_up_ms) || (idle >= give_up_ms) || (slot->bitmap == 0u)) {
         slot->used = false;
         ++type->dropped;
         continue;

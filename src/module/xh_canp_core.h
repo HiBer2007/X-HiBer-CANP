@@ -32,6 +32,7 @@ typedef struct XH_CANP_Slot {
   uint8_t total_m1;
   uint32_t received;   /**< 已收到的数据字节数（用于算整包长度） */
   uint64_t bitmap;     /**< 分片位图 */
+  uint32_t first_ms;   /**< 建立该槽的时间（绝对寿命上限，不受补发刷新影响） */
   uint32_t last_ms;    /**< 最近一次收到分片的时间 */
   uint32_t req_ms;     /**< 最近一次发出补发请求的时间 */
   uint8_t data[XH_CANP_MAX_PACKET];
