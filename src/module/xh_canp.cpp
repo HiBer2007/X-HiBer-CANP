@@ -1,10 +1,10 @@
 /**
  * @file    xh_canp.cpp
- * @brief   X-HiBer-CANP 模块层：把重组核心接到 X-HiBer-CAN 的信道上。
+ * @brief   X-HiBer-CANP 模块层：能力协商 + 异步分片发送 + 重组。
  *
- * 分工：
- *   重组核心（xh_canp_core）负责"分片 → 整包"与缺片请求；
- *   本文件负责：注册 CAN 信道、发送侧分片与重传缓存、响应 REQ 补发、CRC。
+ * 建链协商：双方在 Start 后周期性广播 CFG 控制帧，携带本端能力
+ * （RX FIFO 深度、可接受的最大突发帧数、最大包长）。发送端按对端声明的
+ * 窗口推进分片，避免把对端 RX FIFO 打溢出——而不是拍脑袋加节流。
  */
 #include "xh_canp.hpp"
 
@@ -17,8 +17,10 @@ namespace {
 
 constexpr uint32_t kMaxTypes = XH_CANP_CORE_MAX_TYPES;
 constexpr uint32_t kRetransDepth = 8u;
+constexpr uint32_t kPendingSlots = 2u;
+constexpr uint32_t kCfgIntervalMs = 500u;
+constexpr uint8_t kDefaultPeerBurst = 1u; /* 未协商前最保守 */
 
-/** @brief 发送侧重传缓存：保留最近 N 个已发包，供对端 REQ 时补发。 */
 struct TxCacheEntry {
   uint8_t seq;
   uint16_t len;
@@ -34,22 +36,40 @@ struct TypeRuntime {
   TxCacheEntry cache[kRetransDepth];
 };
 
+struct PendingTx {
+  bool active;
+  TypeRuntime *type;
+  uint8_t seq;
+  uint16_t len;
+  uint16_t next_frag;
+  uint8_t data[XH_CANP_MAX_PACKET];
+};
+
 XH_CANP_Core s_core;
 TypeRuntime s_types[kMaxTypes];
 uint32_t s_type_count;
 void *s_channel;
 void *s_tx_channel;
 bool s_initialized;
+
 uint32_t s_tx_packets;
 uint32_t s_tx_frames;
 uint32_t s_rx_packets;
 uint32_t s_rx_frames;
 uint32_t s_replayed;
 uint32_t s_now_ms;
-/* 中断里不直接发帧：只把要补发的帧暂存，由 Poll 在线程上下文发出 */
+
+/* 中断里不直接发帧：只暂存，Poll 里再发 */
 uint8_t s_pending_frame[XH_CANP_FRAME_BYTES];
 volatile bool s_pending_frame_valid;
-volatile bool s_in_isr; /**< 软件时间戳：由 Poll 更新，中断里只读，避免在 ISR 中调 RTOS API */
+volatile bool s_in_isr;
+
+/* 能力协商状态 */
+uint8_t s_local_burst = 4u;   /**< 本端可接受的连续帧数（由 cfg 覆盖） */
+uint8_t s_peer_burst = kDefaultPeerBurst;
+bool s_peer_cfg_known;
+uint32_t s_cfg_next_ms;
+PendingTx s_pending[kPendingSlots];
 
 TypeRuntime *FindRuntime(uint8_t type_id)
 {
@@ -61,19 +81,34 @@ TypeRuntime *FindRuntime(uint8_t type_id)
   return nullptr;
 }
 
-/** @brief 把一帧 7 字节载荷发到 CAN 信道。 */
+/** @brief 发送一帧 7 字节载荷（线程上下文）。 */
+bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
+{
+  if (s_tx_channel == nullptr) {
+    return false;
+  }
+  if (XH_CAN_Write(s_tx_channel, frame, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
+    return false;
+  }
+  ++s_tx_frames;
+  return true;
+}
+
+/** @brief 重组核心的补发回调：中断里只暂存一帧，线程里直接发。 */
 void EmitFrame(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
 {
   (void)ctx;
-  if (s_channel == nullptr) {
+  if (s_in_isr) {
+    for (uint32_t i = 0u; i < XH_CANP_FRAME_BYTES; ++i) {
+      s_pending_frame[i] = frame[i];
+    }
+    s_pending_frame_valid = true;
     return;
   }
-  if (XH_CAN_Write(s_channel, frame, XH_CANP_FRAME_BYTES, 0u) == XH_STATUS_OK) {
-    ++s_tx_frames;
-  }
+  (void)EmitNow(frame);
 }
 
-/** @brief 响应对端 REQ：从缓存里补发缺片。 */
+/** @brief 响应对端 REQ：从缓存补发（中断里只暂存一帧，其余靠对端再请求）。 */
 void HandleRequest(const uint8_t *frame)
 {
   const uint8_t seq = frame[2];
@@ -85,8 +120,6 @@ void HandleRequest(const uint8_t *frame)
   if (frags > XH_CANP_MAX_FRAGS) {
     return;
   }
-
-  /* 在所有类型里找同序号缓存 */
   for (uint32_t t = 0u; t < s_type_count; ++t) {
     TypeRuntime &type = s_types[t];
     if (!type.used) {
@@ -94,7 +127,7 @@ void HandleRequest(const uint8_t *frame)
     }
     for (uint32_t c = 0u; c < kRetransDepth; ++c) {
       const TxCacheEntry &entry = type.cache[c];
-      if (entry.len == 0u || entry.seq != seq) {
+      if ((entry.len == 0u) || (entry.seq != seq)) {
         continue;
       }
       for (uint32_t frag = 0u; frag < frags; ++frag) {
@@ -106,15 +139,22 @@ void HandleRequest(const uint8_t *frame)
                            frag == 0u, frag + 1u == frags);
         const uint32_t offset = frag * XH_CANP_DATA_BYTES;
         for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
-          out[XH_CANP_HEADER_BYTES + k] =
-              (offset + k < entry.len) ? entry.data[offset + k] : 0u;
+          out[XH_CANP_HEADER_BYTES + k] = (offset + k < entry.len) ? entry.data[offset + k] : 0u;
         }
-        /* 中断上下文不回发（避免深调用链打穿 MSP）：补发改由 Poll 负责 */
-        (void)out;
+        EmitFrame(nullptr, out);
+        ++s_replayed;
       }
       return;
     }
   }
+}
+
+/** @brief 处理对端能力声明。 */
+void HandleCfg(const uint8_t *frame)
+{
+  const uint8_t burst = frame[4];
+  s_peer_burst = (burst == 0u) ? 1u : ((burst > 32u) ? 32u : burst);
+  s_peer_cfg_known = true;
 }
 
 /** @brief CAN 接收回调（中断上下文）。 */
@@ -130,6 +170,8 @@ void OnCanRx(void *ctx, const uint8_t *data, uint8_t len)
       s_in_isr = true;
       HandleRequest(data);
       s_in_isr = false;
+    } else if (data[1] == XH_CANP_CMD_CFG) {
+      HandleCfg(data);
     }
     return;
   }
@@ -152,15 +194,20 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
   }
   XH_CANP_CoreInit(&s_core);
   std::memset(s_types, 0, sizeof(s_types));
+  std::memset(s_pending, 0, sizeof(s_pending));
   s_type_count = 0u;
   s_channel = nullptr;
+  s_tx_channel = nullptr;
   s_tx_packets = 0u;
   s_tx_frames = 0u;
   s_rx_packets = 0u;
   s_rx_frames = 0u;
   s_replayed = 0u;
+  s_peer_cfg_known = false;
+  s_peer_burst = kDefaultPeerBurst;
+  s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 4u;
+  s_cfg_next_ms = 0u;
 
-  /* 注册一条 CAN 信道给 CANP 自己用（信道号可在配置里改） */
   XH_CAN_ChannelCfg ch_cfg = {
       .priority = 6u,
       .rx_ring_size = 0u,
@@ -171,15 +218,13 @@ XH_Status XH_CANP_Init(const XH_CANP_Config *cfg)
       .on_rx_ctx = nullptr,
   };
   void *channel = nullptr;
-  const XH_Status status = XH_CAN_ChannelRegister(
-      cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main", cfg->device_id,
-      cfg->channel_id, &ch_cfg, &channel);
-  if (status != XH_STATUS_OK) {
-    return status;
+  if (XH_CAN_ChannelRegister(cfg->bus_index, (cfg->ns != nullptr) ? cfg->ns : "canp:main",
+                             cfg->device_id, cfg->channel_id, &ch_cfg, &channel) !=
+      XH_STATUS_OK) {
+    return XH_STATUS_INIT_ERR;
   }
   s_channel = channel;
 
-  /* 发送用对端设备 ID 的第二条信道（对端才能收到） */
   const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
   void *tx_channel = nullptr;
   XH_CAN_ChannelCfg tx_cfg = ch_cfg;
@@ -205,9 +250,7 @@ XH_Status XH_CANP_RegisterType(const char *ns,
   if (!s_initialized || (cfg == nullptr) || (s_type_count >= kMaxTypes)) {
     return XH_STATUS_NO_MEM;
   }
-  const int32_t index =
-      XH_CANP_CoreAddType(&s_core, type_id, cfg->max_size, cfg->rx_slots);
-  if (index < 0) {
+  if (XH_CANP_CoreAddType(&s_core, type_id, cfg->max_size, cfg->rx_slots) < 0) {
     return XH_STATUS_ARG_ERR;
   }
   TypeRuntime &type = s_types[s_type_count++];
@@ -237,36 +280,34 @@ XH_Status XH_CANP_Send(void *type_handle, const void *data, uint16_t len, uint32
   if ((len == 0u) || (len > type->max_size) || (len > XH_CANP_MAX_PACKET)) {
     return XH_STATUS_SIZE_ERR;
   }
-
-  const uint32_t frags = XH_CANP_FragCount(len);
-  if (frags > XH_CANP_MAX_FRAGS) {
+  if (XH_CANP_FragCount(len) > XH_CANP_MAX_FRAGS) {
     return XH_STATUS_SIZE_ERR;
   }
-  const uint8_t seq = type->next_seq++;
 
-  /* 存入重传缓存（覆盖最旧） */
-  TxCacheEntry &slot = type->cache[type->head];
-  slot.seq = seq;
-  slot.len = len;
-  std::memcpy(slot.data, data, len);
+  PendingTx *slot = nullptr;
+  for (uint32_t i = 0u; i < kPendingSlots; ++i) {
+    if (!s_pending[i].active) {
+      slot = &s_pending[i];
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    return XH_STATUS_FULL;
+  }
+
+  const uint8_t seq = type->next_seq++;
+  TxCacheEntry &cache = type->cache[type->head];
+  cache.seq = seq;
+  cache.len = len;
+  std::memcpy(cache.data, data, len);
   type->head = static_cast<uint8_t>((type->head + 1u) % kRetransDepth);
 
-  const auto *bytes = static_cast<const uint8_t *>(data);
-  for (uint32_t frag = 0u; frag < frags; ++frag) {
-    uint8_t out[XH_CANP_FRAME_BYTES] = {0};
-    XH_CANP_BuildFrame(out, type->type_id, seq, static_cast<uint8_t>(frag),
-                       static_cast<uint8_t>(frags - 1u), frag == 0u, frag + 1u == frags);
-    const uint32_t offset = frag * XH_CANP_DATA_BYTES;
-    for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
-      out[XH_CANP_HEADER_BYTES + k] = (offset + k < len) ? bytes[offset + k] : 0u;
-    }
-    if (s_channel == nullptr ||
-        XH_CAN_Write(s_channel, out, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
-      return XH_STATUS_FULL;
-    }
-    ++s_tx_frames;
-  }
-  ++s_tx_packets;
+  slot->active = true;
+  slot->type = type;
+  slot->seq = seq;
+  slot->len = len;
+  slot->next_frag = 0u;
+  std::memcpy(slot->data, data, len);
   return XH_STATUS_OK;
 }
 
@@ -284,13 +325,57 @@ void XH_CANP_Poll(void)
   if (!s_initialized) {
     return;
   }
-  if (s_pending_frame_valid) {
-    s_pending_frame_valid = false;
-    if (s_tx_channel != nullptr) {
-      (void)XH_CAN_Write(s_tx_channel, s_pending_frame, XH_CANP_FRAME_BYTES, 0u);
+  s_now_ms = XH_OS_TickGet();
+
+  /* 1) 能力协商：启动后立即广播，之后每 500ms 一次直到收到对端声明 */
+  if ((s_cfg_next_ms == 0u) || ((s_now_ms - s_cfg_next_ms) >= kCfgIntervalMs)) {
+    if (!s_peer_cfg_known || ((s_now_ms - s_cfg_next_ms) >= (kCfgIntervalMs * 10u))) {
+      uint8_t cfg[XH_CANP_FRAME_BYTES] = {0};
+      cfg[0] = static_cast<uint8_t>(XH_CANP_CONTROL_TYPE);
+      cfg[1] = static_cast<uint8_t>(XH_CANP_CMD_CFG);
+      cfg[4] = s_local_burst;
+      cfg[5] = static_cast<uint8_t>(XH_CANP_MAX_PACKET);
+      cfg[6] = 1u; /* 版本 */
+      (void)EmitNow(cfg);
+      s_cfg_next_ms = s_now_ms;
     }
   }
-  s_now_ms = XH_OS_TickGet();
+
+  /* 2) 中断暂存的补发帧 */
+  if (s_pending_frame_valid) {
+    s_pending_frame_valid = false;
+    (void)EmitNow(s_pending_frame);
+  }
+
+  /* 3) 按对端协商窗口推进分片：每次 Poll 每包最多发 peer_burst 帧 */
+  for (uint32_t i = 0u; i < kPendingSlots; ++i) {
+    PendingTx &p = s_pending[i];
+    if (!p.active || (p.type == nullptr)) {
+      continue;
+    }
+    const uint32_t frags = XH_CANP_FragCount(p.len);
+    uint32_t budget = s_peer_burst;
+    while ((p.next_frag < frags) && (budget > 0u)) {
+      uint8_t out[XH_CANP_FRAME_BYTES] = {0};
+      XH_CANP_BuildFrame(out, p.type->type_id, p.seq, static_cast<uint8_t>(p.next_frag),
+                         static_cast<uint8_t>(frags - 1u), p.next_frag == 0u,
+                         (p.next_frag + 1u) == frags);
+      const uint32_t offset = p.next_frag * XH_CANP_DATA_BYTES;
+      for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
+        out[XH_CANP_HEADER_BYTES + k] = (offset + k < p.len) ? p.data[offset + k] : 0u;
+      }
+      if (!EmitNow(out)) {
+        break; /* 帧层忙：下次再推 */
+      }
+      ++p.next_frag;
+      --budget;
+    }
+    if (p.next_frag >= frags) {
+      p.active = false;
+      ++s_tx_packets;
+    }
+  }
+
   XH_CANP_CoreTick(&s_core, s_now_ms, 200u, EmitFrame, nullptr);
 }
 

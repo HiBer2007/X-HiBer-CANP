@@ -27,6 +27,7 @@ typedef struct XH_CANP_Config {
   uint16_t peer_device_id;/**< 对端设备 ID（用于发送），0 表示与 device_id 相同 */
   int32_t channel_id;     /**< 信道号；< 0 表示自动分配 */
   uint8_t retrans_depth;  /**< 重传缓存深度（包数，0 = 默认 8） */
+  uint8_t rx_burst;       /**< 本端可接受的连续帧数（协商用，0 = 默认 4） */
   bool use_ccm;           /**< 重组缓冲/缓存放入 CCM */
   const char *ns;         /**< 命名，默认 "canp:main" */
   XH_OS_ThreadCfg thread; /**< 可选处理线程 */

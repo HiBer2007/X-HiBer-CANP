@@ -35,7 +35,8 @@ typedef enum XH_CANP_FrameConst : uint32_t {
 /** @brief 控制帧命令。 */
 typedef enum XH_CANP_Cmd : uint8_t {
   XH_CANP_CMD_REQ = 1,  /**< 请求补发指定分片 */
-  XH_CANP_CMD_NAK = 2   /**< 整包不可用（缓存已淘汰） */
+  XH_CANP_CMD_NAK = 2,  /**< 整包不可用（缓存已淘汰） */
+  XH_CANP_CMD_CFG = 3   /**< 能力声明：RX 突发窗口/最大包长/版本 */
 } XH_CANP_Cmd;
 
 /** @brief 解析后的帧头。 */
