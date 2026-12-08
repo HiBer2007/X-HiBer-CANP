@@ -57,6 +57,7 @@ XH_CANP_Core s_core;
 TypeRuntime s_types[kMaxTypes];
 uint32_t s_type_count;
 void *s_channel;
+void *s_channel2; /* 副发送方接收信道（secondary_device_id；空 = 没有） */
 void *s_tx_channel;
 /* REQ 按发送方标签路由：多发送方场景下，为 C 类标签补发的请求必须发回
    那个节点而不是主对端（tag_peer_id 配置；空 = 用主发送信道）。 */
@@ -268,6 +269,7 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   std::memset(s_pending, 0, sizeof(s_pending));
   s_type_count = 0u;
   s_channel = nullptr;
+  s_channel2 = nullptr;
   s_tx_channel = nullptr;
   for (uint32_t t = 0u; t < kTags; ++t) {
     s_tag_tx[t] = nullptr;
@@ -312,6 +314,18 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
       return XH_STATUS_INIT_ERR;
     }
     s_channel = channel;
+
+    /* 额外接收 ID：副发送方的帧打到独立标识符上，避免与主发送方共用
+       一个 ID 在数据相位互撞（撞一次双方 TEC 攀升，反复撞必掉 bus-off） */
+    s_channel2 = nullptr;
+    if ((cfg->secondary_device_id != 0u) && (cfg->secondary_device_id != cfg->device_id)) {
+      void *channel2 = nullptr;
+      if (XH_CAN_v1_ChannelRegister(cfg->bus_index, "canp:rx2", cfg->secondary_device_id,
+                                     cfg->channel_id, &ch_cfg, &channel2) != XH_STATUS_OK) {
+        return XH_STATUS_INIT_ERR;
+      }
+      s_channel2 = channel2;
+    }
 
     const uint16_t peer = (cfg->peer_device_id != 0u) ? cfg->peer_device_id : cfg->device_id;
     void *tx_channel = nullptr;
@@ -456,6 +470,13 @@ void CanpPoll(void)
     while ((budget > 0u) && (XH_CAN_v1_Read(s_channel, frame, &len) > 0u)) {
       --budget;
       OnCanRx(nullptr, frame, len);
+    }
+    /* 副发送方信道一起泵进同一个重组器（按标签 demux） */
+    if (s_channel2 != nullptr) {
+      while ((budget > 0u) && (XH_CAN_v1_Read(s_channel2, frame, &len) > 0u)) {
+        --budget;
+        OnCanRx(nullptr, frame, len);
+      }
     }
   }
 

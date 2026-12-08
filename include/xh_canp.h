@@ -78,6 +78,14 @@ typedef struct XH_CANP_Config {
    *        仅 X-HiBer-CAN 信道路径生效；外部 transport 是单对端场景。
    */
   uint16_t tag_peer_id[4];
+  /**
+   * @brief 额外接收设备 ID（多发送方场景，0 = 不用）。
+   *        副发送方把帧打到这个 ID 上，而不是与主发送方共用 device_id ——
+   *        两个节点向**同一个标识符**并发发送时，CAN 无法在仲裁段分胜负，
+   *        数据相位互撞会让其中一方反复掉到 bus-off（实测复现）。
+   *        副发送方配置 peer_device_id = 接收方的这个 ID 即可。
+   */
+  uint16_t secondary_device_id;
 } XH_CANP_Config;
 
 /** @brief 包类型配置。 */
