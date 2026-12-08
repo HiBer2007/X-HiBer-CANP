@@ -8,6 +8,7 @@
  */
 #include "xh_canp.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 #include "xh_can.h"
@@ -57,6 +58,9 @@ TypeRuntime s_types[kMaxTypes];
 uint32_t s_type_count;
 void *s_channel;
 void *s_tx_channel;
+/* REQ 按发送方标签路由：多发送方场景下，为 C 类标签补发的请求必须发回
+   那个节点而不是主对端（tag_peer_id 配置；空 = 用主发送信道）。 */
+void *s_tag_tx[kTags];
 /* 外部传输层（例如裸机 HAL 驱动的 CAN）。非空时完全绕过 X-HiBer-CAN。 */
 const XH_CANP_Transport *s_transport;
 bool s_initialized;
@@ -94,27 +98,49 @@ TypeRuntime *FindRuntime(uint8_t type_id)
   return nullptr;
 }
 
-/** @brief 发送一帧 7 字节载荷（线程上下文）。 */
-bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
+/** @brief 把一帧发给指定发送信道（线程上下文）。 */
+bool EmitTo(void *tx_channel, const uint8_t frame[XH_CANP_FRAME_BYTES])
 {
   if (s_transport != nullptr) {
+    /* 外部传输层只有一个固定目标：数据帧与主对端 REQ 都走它。
+        非 0 标签的 REQ 路由需要传输层支持多目标，当前裸 HAL 传输层
+        属单对端场景（作为发送方），多对端接收请用 X-HiBer-CAN 信道路径。 */
     return (s_transport->send(s_transport->ctx, frame, XH_CANP_FRAME_BYTES) == XH_STATUS_OK);
   }
-  if (s_tx_channel == nullptr) {
+  if (tx_channel == nullptr) {
     return false;
   }
-  if (XH_CAN_v1_Write(s_tx_channel, frame, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
+  if (XH_CAN_v1_Write(tx_channel, frame, XH_CANP_FRAME_BYTES, 0u) != XH_STATUS_OK) {
     return false;
   }
   ++s_tx_frames;
   return true;
 }
 
-/** @brief 重组核心的补发回调：本库接收在线程上下文，直接发帧。 */
+/** @brief 发送一帧到主对端（数据帧路径）。 */
+bool EmitNow(const uint8_t frame[XH_CANP_FRAME_BYTES])
+{
+  return EmitTo(s_tx_channel, frame);
+}
+
+/** @brief 重组核心的发帧回调：REQ 控制帧按其携带的发送方标签路由，
+ *         其余帧走主对端信道。 */
 void EmitFrame(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
 {
   (void)ctx;
-  (void)EmitNow(frame);
+  void *tx = s_tx_channel;
+  if ((frame[0] & 0x3Fu) == XH_CANP_CONTROL_TYPE) {
+    if (frame[1] == XH_CANP_CMD_REQ) {
+      const uint8_t tag = frame[6] & 0x03u;
+      if (s_tag_tx[tag] != nullptr) {
+        tx = s_tag_tx[tag];
+      }
+    }
+    if (frame[1] == XH_CANP_CMD_CFG) {
+      /* CFG 只向主对端声明 */
+    }
+  }
+  (void)EmitTo(tx, frame);
 }
 
 /** @brief 响应对端 REQ：从缓存把缺片一次性补发出去。
@@ -147,6 +173,12 @@ void HandleRequest(const uint8_t *frame)
     for (uint32_t c = 0u; c < kRetransDepth; ++c) {
       const TxCacheEntry &entry = type.cache[c];
       if ((entry.len == 0u) || (entry.seq != seq)) {
+        continue;
+      }
+      /* 包长必须与 REQ 声明一致：序号是各类型独立滚动的，跨类型同名序号
+         很常见——只回放长度吻合的那个包，否则会把别的类型的缓存数据
+         按 REQ 的 total_m1 拼成假包发给对端（实测拼出过 12 字节怪包）。 */
+      if (static_cast<uint8_t>(entry.len - 1u) != total_m1) {
         continue;
       }
       uint32_t sent = 0u;
@@ -237,6 +269,9 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   s_type_count = 0u;
   s_channel = nullptr;
   s_tx_channel = nullptr;
+  for (uint32_t t = 0u; t < kTags; ++t) {
+    s_tag_tx[t] = nullptr;
+  }
   s_tx_packets = 0u;
   s_tx_frames = 0u;
   s_rx_packets = 0u;
@@ -290,6 +325,22 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
       return XH_STATUS_INIT_ERR;
     }
     s_tx_channel = tx_channel;
+
+    /* REQ 按标签路由：为配置了 tag_peer_id 的每个标签单独建发送信道 */
+    for (uint32_t t = 0u; t < kTags; ++t) {
+      s_tag_tx[t] = nullptr;
+      const uint16_t tag_peer = cfg->tag_peer_id[t];
+      if ((tag_peer == 0u) || (tag_peer == peer)) {
+        continue;
+      }
+      char ns_tx[16] = {0};
+      (void)std::snprintf(ns_tx, sizeof(ns_tx), "canp:tx%u", t);
+      void *tag_channel = nullptr;
+      if (XH_CAN_v1_ChannelRegister(cfg->bus_index, ns_tx, tag_peer, tx_ch, &tx_cfg,
+                                    &tag_channel) == XH_STATUS_OK) {
+        s_tag_tx[t] = tag_channel;
+      }
+    }
   }
   s_initialized = true;
   return XH_STATUS_OK;

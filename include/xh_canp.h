@@ -71,6 +71,13 @@ typedef struct XH_CANP_Config {
    *        检查按该标签对端的 CFG 声明计算。默认 0。
    */
   uint8_t peer_tag;
+  /**
+   * @brief REQ 补发请求的路由表：tag_peer_id[t] = 发送方标签 t 的节点设备 ID。
+   *        接收端对标签 t 的包缺片时，补发请求会发往该节点而不是主对端。
+   *        0 表示没有（请求仍走主对端 peer_device_id）。
+   *        仅 X-HiBer-CAN 信道路径生效；外部 transport 是单对端场景。
+   */
+  uint16_t tag_peer_id[4];
 } XH_CANP_Config;
 
 /** @brief 包类型配置。 */
