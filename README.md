@@ -350,6 +350,10 @@ XH_CANP_Config cfg = {
 | --- | --- |
 | [docs/quickstart.md](docs/quickstart.md) | 引入、初始化时序、最小示例、外部传输层、多发送方配置、无 RTOS 用法、常见问题 |
 
+## 性能与资源开销
+
+链接期占用取自真实固件 Release 映像的逐库统计（`-Os`）：FLASH 3727 B / SRAM 13707 B，SRAM 以重组槽与重传缓存为主，`use_ccm` 可将其转入 CCM 池。分片帧的入队成本见 X-HiBer-CAN 的 `Write` 表项。
+
 ## 版本
 
 - 库版本：`0.1.0`（`XH_CANP_v1_Version()`）。
