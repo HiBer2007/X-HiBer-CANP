@@ -19,10 +19,14 @@ constexpr uint32_t kMaxTypes = XH_CANP_CORE_MAX_TYPES;
 constexpr uint32_t kRetransDepth = 8u;
 constexpr uint32_t kPendingSlots = 2u;
 constexpr uint32_t kCfgIntervalMs = 500u;
-/* 线上协议版本：2 = total_m1 携带「包长-1」。1 是旧的「分片数-1」，两者不兼容。 */
-constexpr uint8_t kProtoVersion = 2u;
+/* 线上协议版本：
+ *   3 = 分片头带发送方标签（byte2 高 2 位），重组按 (type, seq, tag) demux；
+ *   2 = total_m1 携带「包长-1」（无标签，等效 tag 0）；
+ *   1 = 旧「分片数-1」语义。三者互不兼容，靠 CFG 版本协商冻结。 */
+constexpr uint8_t kProtoVersion = 3u;
 constexpr uint8_t kDefaultPeerBurst = 8u; /* 未协商前的保守窗口；协商到达后按对端声明 */
 constexpr uint32_t kMaxReplayPerReq = 8u; /* 一次 REQ 最多补发的分片数 */
+constexpr uint32_t kTags = 4u;             /* 发送方标签空间 0..3 */
 
 struct TxCacheEntry {
   uint8_t seq;
@@ -64,17 +68,19 @@ uint32_t s_rx_frames;
 uint32_t s_replayed;
 uint32_t s_now_ms;
 
-/* 能力协商状态 */
+/* 能力协商状态（按发送方标签分账：同一信道上可能有多个对端同时声明能力） */
 uint8_t s_local_burst = 32u;   /**< 本端可接受的连续帧数（由 cfg 覆盖） */
-uint8_t s_peer_burst = kDefaultPeerBurst;
-/* 对端协议版本（0 = 还没收到过声明）；不兼容时拒绝发送数据包 */
-uint8_t s_peer_version;
-bool s_peer_incompatible;
+uint8_t s_peer_burst[kTags];   /**< 各标签对端声明的突发窗口（未协商 = 默认） */
+uint8_t s_sender_tag = 0u;     /**< 本端标签：写进每个出帧的 byte2 高 2 位 */
+uint8_t s_peer_tag = 0u;      /**< 发送目标节点的标签：TX 节流/冻结按它的声明算 */
+/* 各标签对端的协议版本（0 = 还没收到过声明）；不兼容时拒绝向其发送数据包 */
+uint8_t s_peer_version[kTags];
+bool s_peer_incompatible[kTags];
+bool s_peer_cfg_known[kTags];
 uint32_t s_proto_mismatch;
 uint32_t s_cfg_sent;
 uint32_t s_cfg_ok;
 uint32_t s_cfg_recv;
-bool s_peer_cfg_known;
 uint32_t s_cfg_next_ms;
 PendingTx s_pending[kPendingSlots];
 
@@ -111,9 +117,15 @@ void EmitFrame(void *ctx, const uint8_t frame[XH_CANP_FRAME_BYTES])
   (void)EmitNow(frame);
 }
 
-/** @brief 响应对端 REQ：从缓存把缺片一次性补发出去。 */
+/** @brief 响应对端 REQ：从缓存把缺片一次性补发出去。
+ *  v3：REQ 的 byte6 携带原始发送方标签，只有该标签的节点应答——
+ *  防止别的节点用同序号缓存误补（多发送方场景序号会撞）。 */
 void HandleRequest(const uint8_t *frame)
 {
+  const uint8_t want_tag = frame[6] & 0x03u;
+  if (want_tag != s_sender_tag) {
+    return;
+  }
   const uint8_t seq = frame[2];
   const uint8_t total_m1 = frame[3];
   /* 区间语义：[4]=起始分片 [5]=连续缺片数（0 = 到末尾） */
@@ -141,7 +153,7 @@ void HandleRequest(const uint8_t *frame)
       for (uint32_t frag = first; frag < last; ++frag) {
         uint8_t out[XH_CANP_FRAME_BYTES] = {0};
         XH_CANP_BuildFrame(out, type.type_id, seq, static_cast<uint8_t>(frag), total_m1,
-                           frag == 0u, frag + 1u == frags);
+                           frag == 0u, frag + 1u == frags, s_sender_tag);
         const uint32_t offset = frag * XH_CANP_DATA_BYTES;
         for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
           out[XH_CANP_HEADER_BYTES + k] = (offset + k < entry.len) ? entry.data[offset + k] : 0u;
@@ -159,24 +171,25 @@ void HandleRequest(const uint8_t *frame)
   }
 }
 
-/** @brief 处理对端能力声明。 */
+/** @brief 处理对端能力声明（CFG 帧的 byte2 携带声明方标签）。 */
 void HandleCfg(const uint8_t *frame)
 {
-  /* 版本不一致就别硬跑：total_m1 的语义在 v2 变了，混跑会重组出错误长度。
-     这里只记录并拒绝发送，避免把错误数据交给上层。 */
-  s_peer_version = frame[6];
-  if (s_peer_version != kProtoVersion) {
-    if (!s_peer_incompatible) {
+  const uint8_t tag = frame[2] & 0x03u;
+  /* 版本不一致就别硬跑：total_m1 的语义在 v2 变了、v3 又加了标签位，混跑会
+     重组出错误数据。这里按标签记录并拒绝向该标签发送，避免把错误数据交给上层。 */
+  s_peer_version[tag] = frame[6];
+  if (s_peer_version[tag] != kProtoVersion) {
+    if (!s_peer_incompatible[tag]) {
       ++s_proto_mismatch;
     }
-    s_peer_incompatible = true;
-    s_peer_cfg_known = true; /* 已知，不必再反复广播 */
+    s_peer_incompatible[tag] = true;
+    s_peer_cfg_known[tag] = true; /* 已知，不必再反复广播 */
     return;
   }
-  s_peer_incompatible = false;
+  s_peer_incompatible[tag] = false;
   const uint8_t burst = frame[4];
-  s_peer_burst = (burst == 0u) ? 1u : ((burst > 32u) ? 32u : burst);
-  s_peer_cfg_known = true;
+  s_peer_burst[tag] = (burst == 0u) ? 1u : ((burst > 32u) ? 32u : burst);
+  s_peer_cfg_known[tag] = true;
 }
 
 /** @brief CAN 接收回调（中断上下文）。 */
@@ -215,6 +228,9 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   if (cfg == nullptr) {
     return XH_STATUS_ARG_ERR;
   }
+  if ((cfg->sender_tag > 3u) || (cfg->peer_tag > 3u)) {
+    return XH_STATUS_ARG_ERR; /* 标签空间 0..3 */
+  }
   XH_CANP_CoreInit(&s_core);
   std::memset(s_types, 0, sizeof(s_types));
   std::memset(s_pending, 0, sizeof(s_pending));
@@ -226,14 +242,18 @@ XH_Status CanpInit(const XH_CANP_Config *cfg)
   s_rx_packets = 0u;
   s_rx_frames = 0u;
   s_replayed = 0u;
-  s_peer_cfg_known = false;
-  s_peer_version = 0u;
+  s_sender_tag = cfg->sender_tag;
+  s_peer_tag = cfg->peer_tag;
+  for (uint32_t t = 0u; t < kTags; ++t) {
+    s_peer_cfg_known[t] = false;
+    s_peer_version[t] = 0u;
+    s_peer_incompatible[t] = false;
+    s_peer_burst[t] = kDefaultPeerBurst;
+  }
   s_cfg_sent = 0u;
   s_cfg_ok = 0u;
   s_cfg_recv = 0u;
-  s_peer_incompatible = false;
   s_proto_mismatch = 0u;
-  s_peer_burst = kDefaultPeerBurst;
   s_local_burst = (cfg->rx_burst != 0u) ? cfg->rx_burst : 32u;
   s_cfg_next_ms = 0u;
   s_transport = cfg->transport;
@@ -321,8 +341,8 @@ XH_Status CanpSend(void *type_handle, const void *data, uint16_t len, uint32_t t
   if (XH_CANP_FragCount(len) > XH_CANP_MAX_FRAGS) {
     return XH_STATUS_SIZE_ERR;
   }
-  if (s_peer_incompatible) {
-    /* 对端协议版本不兼容：宁可报错，也不要发出去让对方重组出错 */
+  if (s_peer_incompatible[s_peer_tag]) {
+    /* 目标节点协议版本不兼容：宁可报错，也不要发出去让对方重组出错 */
     return XH_STATUS_NOT_SUPPORT;
   }
 
@@ -388,12 +408,15 @@ void CanpPoll(void)
     }
   }
 
-  /* 1) 能力协商：启动后立即广播，之后每 500ms 一次直到收到对端声明 */
+  /* CFG 只在"目标节点"未声明时周期广播；收到目标（peer_tag）的声明后停。
+     多对端场景下，只要目标节点已声明就不再广播（其它标签的声明不叫停本端）。 */
   if ((s_cfg_next_ms == 0u) || ((s_now_ms - s_cfg_next_ms) >= kCfgIntervalMs)) {
-    if (!s_peer_cfg_known || ((s_now_ms - s_cfg_next_ms) >= (kCfgIntervalMs * 10u))) {
+    if (!s_peer_cfg_known[s_peer_tag] ||
+        ((s_now_ms - s_cfg_next_ms) >= (kCfgIntervalMs * 10u))) {
       uint8_t cfg[XH_CANP_FRAME_BYTES] = {0};
       cfg[0] = static_cast<uint8_t>(XH_CANP_CONTROL_TYPE);
       cfg[1] = static_cast<uint8_t>(XH_CANP_CMD_CFG);
+      cfg[2] = s_sender_tag; /* v3：声明方标签 */
       cfg[4] = s_local_burst;
       cfg[5] = static_cast<uint8_t>(XH_CANP_MAX_PACKET);
       cfg[6] = kProtoVersion;
@@ -405,19 +428,19 @@ void CanpPoll(void)
     }
   }
 
-  /* 2) 按对端协商窗口推进分片：每次 Poll 每包最多发 peer_burst 帧 */
+  /* 2) 按对端协商窗口推进分片：每次 Poll 每包最多发目标节点声明的 burst 帧 */
   for (uint32_t i = 0u; i < kPendingSlots; ++i) {
     PendingTx &p = s_pending[i];
     if (!p.active || (p.type == nullptr)) {
       continue;
     }
     const uint32_t frags = XH_CANP_FragCount(p.len);
-    uint32_t budget = s_peer_burst;
+    uint32_t budget = s_peer_burst[s_peer_tag];
     while ((p.next_frag < frags) && (budget > 0u)) {
       uint8_t out[XH_CANP_FRAME_BYTES] = {0};
       XH_CANP_BuildFrame(out, p.type->type_id, p.seq, static_cast<uint8_t>(p.next_frag),
                          static_cast<uint8_t>(p.len - 1u), p.next_frag == 0u,
-                         (p.next_frag + 1u) == frags);
+                         (p.next_frag + 1u) == frags, s_sender_tag);
       const uint32_t offset = p.next_frag * XH_CANP_DATA_BYTES;
       for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
         out[XH_CANP_HEADER_BYTES + k] = (offset + k < p.len) ? p.data[offset + k] : 0u;
@@ -450,7 +473,7 @@ XH_Status CanpGetStats(XH_CANP_Stats *out)
   out->retrans_requests = s_replayed;
   out->reassembly_timeouts = 0u;
   out->dropped = 0u;
-  out->peer_version = s_peer_version;
+  out->peer_version = s_peer_version[s_peer_tag];
   out->proto_mismatch = s_proto_mismatch;
   out->cfg_sent = s_cfg_sent;
   out->cfg_ok = s_cfg_ok;

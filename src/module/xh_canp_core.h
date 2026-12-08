@@ -3,8 +3,9 @@
  * @brief   X-HiBer-CANP 的重组核心（纯逻辑，不依赖 CAN/RTOS，可主机测试）。
  *
  * 只负责"分片 → 整包"这一层：
- *   - 按 (类型, 序号) 维护重组槽，分片位图允许乱序到达；
- *   - 缺片超时后生成 REQ 控制帧（调用方负责发出去）；
+ *   - 按 (类型, 序号, 发送方标签) 维护重组槽，分片位图允许乱序到达；
+ *     同一信道上多个发送方的分片不会互相穿插；
+ *   - 缺片超时后生成 REQ 控制帧（调用方负责发出去，REQ 携带原始发送方标签）；
  *   - 完整包进入每类型的完成队列，由上层取走。
  *
  * 发送侧分片与重传缓存由模块层实现，本文件不涉及。
@@ -26,10 +27,11 @@ typedef enum XH_CANP_CoreConst : uint32_t {
   XH_CANP_CORE_MAX_REQ_PER_SLOT = 6 /**< 同一槽最多请求补发几次，之后放弃 */
 } XH_CANP_CoreConst;
 
-/** @brief 一个重组槽。 */
+/** @brief 一个重组槽（同 (seq, src_tag) 复用）。 */
 typedef struct XH_CANP_Slot {
   bool used;
   uint8_t seq;
+  uint8_t src_tag;       /**< 发送方标签 0..3（协议 v3） */
   uint8_t total_m1;
   uint32_t received;   /**< 已收到的数据字节数（用于算整包长度） */
   uint64_t bitmap;     /**< 分片位图 */

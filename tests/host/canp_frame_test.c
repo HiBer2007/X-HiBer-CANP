@@ -35,24 +35,32 @@ int main(void)
 
   /* 2) 组帧/解帧往返 */
   uint8_t frame[XH_CANP_FRAME_BYTES] = {0};
-  XH_CANP_BuildFrame(frame, 5u, 0xABu, 2u, 9u, false, false);
+  XH_CANP_BuildFrame(frame, 5u, 0xABu, 2u, 9u, false, false, 0u);
   XH_CANP_Header hdr;
   CHECK(XH_CANP_ParseFrame(frame, XH_CANP_FRAME_BYTES, &hdr), "parse roundtrip");
   CHECK(hdr.type_id == 5u, "type id");
   CHECK(hdr.seq == 0xABu, "seq");
   CHECK(hdr.frag_idx == 2u, "frag idx");
+  CHECK(hdr.src_tag == 0u, "src tag zero");
   CHECK(hdr.total_m1 == 9u, "total_m1");
   CHECK(hdr.total_len == 10u, "total_len");
   CHECK(!hdr.start && !hdr.last, "flags clear");
 
-  XH_CANP_BuildFrame(frame, 62u, 0u, 0u, 0u, true, true);
+  XH_CANP_BuildFrame(frame, 62u, 0u, 0u, 0u, true, true, 3u);
   CHECK(XH_CANP_ParseFrame(frame, XH_CANP_FRAME_BYTES, &hdr), "parse flags");
   CHECK(hdr.type_id == 62u, "type id max");
   CHECK(hdr.start && hdr.last, "flags set");
+  CHECK(hdr.src_tag == 3u, "src tag max");
+
+  /* 发送方标签与分片下标共用 byte2：标签 3、分片 63 互不干扰 */
+  XH_CANP_BuildFrame(frame, 1u, 0x7Fu, 63u, 191u, false, false, 3u);
+  CHECK(XH_CANP_ParseFrame(frame, XH_CANP_FRAME_BYTES, &hdr), "parse tag+frag");
+  CHECK(hdr.src_tag == 3u, "tag preserved with frag 63");
+  CHECK(hdr.frag_idx == 63u, "frag preserved with tag 3");
 
   /* 3) 非法帧被拒绝 */
   uint8_t bad[XH_CANP_FRAME_BYTES] = {0};
-  bad[2] = 5u; /* frag_idx > total_m1 */
+  bad[2] = 5u; /* frag_idx > total_m1（掩码后仍是 5） */
   bad[3] = 3u;
   CHECK(!XH_CANP_ParseFrame(bad, XH_CANP_FRAME_BYTES, &hdr), "reject frag_idx overflow");
   CHECK(!XH_CANP_ParseFrame(frame, XH_CANP_FRAME_BYTES - 1u, &hdr), "reject short frame");

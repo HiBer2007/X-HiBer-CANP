@@ -36,7 +36,7 @@ static void BuildFrames(void)
   s_frag_count = (uint8_t)XH_CANP_FragCount(PAYLOAD_LEN);
   for (uint8_t i = 0u; i < s_frag_count; ++i) {
     XH_CANP_BuildFrame(s_frames[i], TYPE_ID, 0x11u, i, (uint8_t)(PAYLOAD_LEN - 1u), i == 0u,
-                       i + 1u == s_frag_count);
+                       i + 1u == s_frag_count, 0u);
     const uint32_t offset = i * XH_CANP_DATA_BYTES;
     for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
       s_frames[i][XH_CANP_HEADER_BYTES + k] = (offset + k < PAYLOAD_LEN) ? s_packet[offset + k] : 0u;
@@ -93,7 +93,7 @@ int main(void)
     uint8_t stray[XH_CANP_FRAME_BYTES] = {0};
     uint8_t tmp[XH_CANP_MAX_PACKET];
     /* 只给一片中间片：能接受，但不能立刻交付整包 */
-    XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, (uint8_t)(PAYLOAD_LEN - 1u), false, false);
+    XH_CANP_BuildFrame(stray, TYPE_ID, 0x22u, 5u, (uint8_t)(PAYLOAD_LEN - 1u), false, false, 0u);
     (void)XH_CANP_CoreRx(&s_core, stray, 10u, OnEmit, nullptr);
     if (XH_CANP_CoreRead(&s_core, TYPE_ID, tmp, sizeof(tmp)) != 0u) {
       printf("FAIL: single middle fragment produced a packet\n");
@@ -175,5 +175,49 @@ int main(void)
 
   printf("OK: reassembled %u bytes after %u REQ, %u frames\n", PAYLOAD_LEN, s_req_count,
          s_frag_count);
+
+  /* 协议 v3 的核心动机：同一类型、同一序号、不同发送方标签的两条流
+     交错到达时必须各自独立重组、字节级不串。 */
+  {
+    XH_CANP_Core core2;
+    XH_CANP_CoreInit(&core2);
+    if (XH_CANP_CoreAddType(&core2, TYPE_ID, 10u, 4) < 0) {
+      printf("FAIL: add type for multi-sender test\n");
+      return 1;
+    }
+    uint8_t fa[XH_CANP_FRAME_BYTES] = {0};
+    uint8_t fb[XH_CANP_FRAME_BYTES] = {0};
+    uint8_t a[10];
+    uint8_t b[10];
+    for (uint32_t i = 0u; i < 10u; ++i) {
+      a[i] = (uint8_t)(0xA0u + i);
+      b[i] = (uint8_t)(0x5Fu - i);
+    }
+    for (uint8_t frag = 0u; frag < 4u; ++frag) {
+      XH_CANP_BuildFrame(fa, TYPE_ID, 0x77u, frag, 9u, frag == 0u, frag + 1u == 4u, 0u);
+      XH_CANP_BuildFrame(fb, TYPE_ID, 0x77u, frag, 9u, frag == 0u, frag + 1u == 4u, 1u);
+      for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
+        const uint32_t off = frag * XH_CANP_DATA_BYTES + k;
+        fa[XH_CANP_HEADER_BYTES + k] = (off < 10u) ? a[off] : 0u;
+        fb[XH_CANP_HEADER_BYTES + k] = (off < 10u) ? b[off] : 0u;
+      }
+      /* 同序号同分片号交错喂给重组器：没有标签时这必然互相污染 */
+      (void)XH_CANP_CoreRx(&core2, fa, 2000u, nullptr, nullptr);
+      (void)XH_CANP_CoreRx(&core2, fb, 2000u, nullptr, nullptr);
+    }
+    uint8_t out_a[10];
+    uint16_t got_a = XH_CANP_CoreRead(&core2, TYPE_ID, out_a, sizeof(out_a));
+    uint8_t out_b[10];
+    uint16_t got_b = XH_CANP_CoreRead(&core2, TYPE_ID, out_b, sizeof(out_b));
+    if ((got_a != 10u) || (got_b != 10u)) {
+      printf("FAIL: multi-sender streams incomplete (%u, %u)\n", got_a, got_b);
+      return 1;
+    }
+    if ((memcmp(out_a, a, 10u) != 0) || (memcmp(out_b, b, 10u) != 0)) {
+      printf("FAIL: multi-sender streams corrupted\n");
+      return 1;
+    }
+    printf("OK: multi-sender demux (same seq, tags 0/1) both byte-exact\n");
+  }
   return 0;
 }

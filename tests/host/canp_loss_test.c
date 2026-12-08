@@ -46,7 +46,7 @@ int main(void)
   const uint32_t frags = XH_CANP_FragCount(PAYLOAD_LEN);
   for (uint32_t i = 0u; i < frags; ++i) {
     XH_CANP_BuildFrame(s_frames[i], TYPE_ID, 0x33u, (uint8_t)i, (uint8_t)(PAYLOAD_LEN - 1u), i == 0u,
-                       i + 1u == frags);
+                       i + 1u == frags, 0u);
     const uint32_t offset = i * XH_CANP_DATA_BYTES;
     for (uint32_t k = 0u; k < XH_CANP_DATA_BYTES; ++k) {
       s_frames[i][XH_CANP_HEADER_BYTES + k] =

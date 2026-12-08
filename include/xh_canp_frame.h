@@ -5,13 +5,21 @@
  * 每个 CAN 帧载荷 7 字节（TAG 编址模式下信道号占用 1 字节，故统一按 7 字节设计）：
  *
  *   byte0: type_id(6b) | SOS(1b) | LAST(1b)
- *   byte1: seq(8b)            整包序号（滚动）
- *   byte2: frag_idx(8b)       分片下标 0..63
- *   byte3: total_m1(8b)       包长 - 1（由此可精确还原长度与分片数）
+ *   byte1: seq(8b)              整包序号（滚动）
+ *   byte2: frag_idx(6b) | src_tag(2b)
+ *          frag_idx 0..63；src_tag 为发送方标签 0..3（协议 v3 起）
+ *   byte3: total_m1(8b)         包长 - 1（由此可精确还原长度与分片数）
  *   byte4..6: 数据（每帧 3 字节）
  *
  * 因此单包最大 64 分片 × 3 字节 = 192 字节。
  * 控制帧使用保留类型 63，byte1 为命令字（REQ/NACK），byte2..6 为参数。
+ *
+ * src_tag（发送方标签）：同一信道上多个节点向同一目标发包时，接收端按
+ * (type_id, seq, src_tag) 区分重组流，避免不同发送方的分片互相穿插。
+ * frag_idx 本来就只用 6 位（0..63），标签复用该字节的高 2 位，不占载荷。
+ * 标签取值 0..3，由各节点配置指定，同一目标前必须互不相同。
+ * 协议 v2 及更早的帧高 2 位恒 0（等效标签 0）；v3 接收端通过 CFG 版本协商
+ * 拒绝与旧版本互通，不会出现混跑重组错误。
  */
 #ifndef XH_CANP_FRAME_H
 #define XH_CANP_FRAME_H
@@ -43,7 +51,8 @@ typedef enum XH_CANP_Cmd : uint8_t {
 typedef struct XH_CANP_Header {
   uint8_t type_id;
   uint8_t seq;
-  uint8_t frag_idx;
+  uint8_t frag_idx;  /**< 分片下标 0..63（byte2 低 6 位） */
+  uint8_t src_tag;   /**< 发送方标签 0..3（byte2 高 2 位） */
   uint8_t total_m1;   /**< 包长 - 1 */
   uint16_t total_len; /**< = total_m1 + 1 */
   bool start; /**< 是否整包首片 */
@@ -72,18 +81,19 @@ static inline uint32_t XH_CANP_FragLen(uint32_t total_len, uint32_t index)
   return total_len - (index * XH_CANP_DATA_BYTES);
 }
 
-/** @brief 由序号与分片信息组帧头到 7 字节缓冲。 */
+/** @brief 由序号与分片信息组帧头到 7 字节缓冲。src_tag 为发送方标签 0..3。 */
 static inline void XH_CANP_BuildFrame(uint8_t *out7,
                                       uint8_t type_id,
                                       uint8_t seq,
                                       uint8_t frag_idx,
                                       uint8_t total_m1,
                                       bool start,
-                                      bool last)
+                                      bool last,
+                                      uint8_t src_tag)
 {
   out7[0] = (uint8_t)((type_id & 0x3Fu) | (start ? 0x40u : 0u) | (last ? 0x80u : 0u));
   out7[1] = seq;
-  out7[2] = frag_idx;
+  out7[2] = (uint8_t)((frag_idx & 0x3Fu) | ((src_tag & 0x03u) << 6));
   out7[3] = total_m1;
 }
 
@@ -97,7 +107,8 @@ static inline bool XH_CANP_ParseFrame(const uint8_t *in7, uint8_t len, XH_CANP_H
   out->start = (in7[0] & 0x40u) != 0u;
   out->last = (in7[0] & 0x80u) != 0u;
   out->seq = in7[1];
-  out->frag_idx = in7[2];
+  out->frag_idx = (uint8_t)(in7[2] & 0x3Fu);
+  out->src_tag = (uint8_t)((in7[2] >> 6) & 0x03u);
   out->total_m1 = in7[3];
   out->total_len = (uint16_t)(out->total_m1) + 1u;
   if (out->total_len > XH_CANP_MAX_PACKET) {

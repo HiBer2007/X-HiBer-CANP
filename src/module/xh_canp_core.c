@@ -65,15 +65,16 @@ int32_t XH_CANP_CoreAddType(XH_CANP_Core *core, uint8_t type_id, uint16_t max_si
  *
  * 每一帧都携带 total_m1，所以任意分片（不只是首片）都能建立重组槽：
  * 首片丢失时其余分片照样能收齐并向上层交付，乱序到达同理。
- * 同序号但 total_m1 不一致视为序号冲突，直接拒绝该帧。
+ * 槽按 (seq, src_tag) 复用——同一信道上多个发送方各自持有独立槽，
+ * 分片不会互相穿插。同序号同标签但 total_m1 不一致视为序号冲突，直接拒绝该帧。
  */
-static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t total_m1,
-                                 uint32_t now_ms)
+static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t src_tag,
+                                 uint8_t total_m1, uint32_t now_ms)
 {
-  /* 同序号槽直接复用 */
+  /* 同 (seq, src_tag) 槽直接复用 */
   for (uint32_t i = 0u; i < type->slot_count; ++i) {
     XH_CANP_Slot *slot = &type->slots[i];
-    if (slot->used && (slot->seq == seq)) {
+    if (slot->used && (slot->seq == seq) && (slot->src_tag == src_tag)) {
       return (slot->total_m1 == total_m1) ? slot : nullptr;
     }
   }
@@ -84,6 +85,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
       memset(slot, 0, sizeof(*slot));
       slot->used = true;
       slot->seq = seq;
+      slot->src_tag = src_tag;
       slot->total_m1 = total_m1;
       slot->last_ms = now_ms;
       return slot;
@@ -100,6 +102,7 @@ static XH_CANP_Slot *AcquireSlot(XH_CANP_TypeState *type, uint8_t seq, uint8_t t
   memset(oldest, 0, sizeof(*oldest));
   oldest->used = true;
   oldest->seq = seq;
+  oldest->src_tag = src_tag;
   oldest->total_m1 = total_m1;
   oldest->last_ms = now_ms;
   return oldest;
@@ -129,7 +132,7 @@ bool XH_CANP_CoreRx(XH_CANP_Core *core,
     return false;
   }
 
-  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, hdr.total_m1, now_ms);
+  XH_CANP_Slot *slot = AcquireSlot(type, hdr.seq, hdr.src_tag, hdr.total_m1, now_ms);
   if (slot == nullptr) {
     return false;
   }
@@ -227,6 +230,8 @@ void XH_CANP_CoreTick(XH_CANP_Core *core,
             req[3] = slot->total_m1;
             req[4] = (uint8_t)start;
             req[5] = (uint8_t)count;
+            req[6] = slot->src_tag; /* v3：补发请求携带原始发送方标签，
+                                       只有该标签的节点会应答 */
             emit(ctx, req);
           }
         }
